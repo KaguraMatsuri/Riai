@@ -16,6 +16,9 @@ struct AsterApp: App {
         let language = session.language
         Window("Riai", id: "main") {
             Workspace(session: session)
+                .onChange(of: session.languageSelection, initial: true) { _, selection in
+                    StandardMenuLanguage.shared.select(selection)
+                }
                 .onChange(of: hotKey, initial: true) { _, enabled in
                     shortcut.setEnabled(enabled) { present() }
                 }
@@ -59,7 +62,12 @@ struct AsterApp: App {
                 }
             }
         }
-        Settings { Preferences(session: session, shortcut: shortcut) }
+        Settings {
+            Preferences(session: session, shortcut: shortcut)
+                .onChange(of: session.languageSelection, initial: true) { _, selection in
+                    StandardMenuLanguage.shared.select(selection)
+                }
+        }
         MenuBarExtra("Riai", systemImage: "asterisk", isInserted: $menuBar) {
             Button(language.text(.showApp)) { present() }
             Button(language.text(.newChat)) { present(); session.navigate(Site.home) }

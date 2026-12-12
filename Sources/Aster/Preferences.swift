@@ -17,7 +17,6 @@ struct Preferences: View {
                         Text(option.nativeName).tag(option)
                     }
                 }
-                Text(language.text(.languageScope)).font(.callout).foregroundStyle(.secondary)
             }
             Section(language.text(.quickAccess)) {
                 Toggle(language.text(.showInMenuBar), isOn: $menuBar)
@@ -28,9 +27,6 @@ struct Preferences: View {
             }
             Section {
                 Toggle(language.text(.useGlass), isOn: $session.usesGlassStyle)
-                Text(language.text(.glassDetail))
-                    .font(.callout).foregroundStyle(.secondary)
-                Link(language.text(.usageRules), destination: URL(string: "https://spacexsi.com/legal/acceptable-use-policy")!)
             } header: { Text(language.text(.webAppearance)) }
             Section(language.text(.localData)) {
                 LabeledContent(language.text(.recentVisits), value: session.library.recent.count.formatted(.number.locale(language.locale)))
@@ -38,12 +34,10 @@ struct Preferences: View {
                     .disabled(session.library.recent.isEmpty)
                 Button(language.text(.resetSiteData), role: .destructive) { confirmReset = true }
                     .disabled(session.clearing || session.files.active > 0)
-                Text(language.text(.localDataDetail))
-                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 620)
+        .frame(width: 500, height: 520)
         .alert(language.text(.confirmReset), isPresented: $confirmReset) {
             Button(language.text(.cancel), role: .cancel) {}
             Button(language.text(.clear), role: .destructive) { Task { await session.clearData() } }

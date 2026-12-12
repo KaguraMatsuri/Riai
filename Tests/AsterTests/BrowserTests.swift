@@ -48,6 +48,7 @@ struct BrowserTests {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "useNativeNavigation")
         let session = BrowserSession(dataStore: .nonPersistent(), defaults: defaults)
         session.start(at: nil)
         defer { session.shutDown() }
@@ -109,6 +110,7 @@ struct BrowserTests {
         #expect((try await view.evaluateJavaScript("document.querySelector('main').offsetLeft")) as? Int == 254)
 
         session.usesGlassStyle = false
+        #expect(!BrowserSession(dataStore: .nonPersistent(), defaults: defaults).usesGlassStyle)
         #expect(((try await view.evaluateJavaScript(webToggleWidth)) as? Double ?? 0) > 0)
         #expect((try await view.evaluateJavaScript(sidebarStyle)) as? String == "rgb(255, 0, 0)")
         #expect((try await view.evaluateJavaScript("getComputedStyle(window.initialSidebar, '::before').content")) as? String == "none")

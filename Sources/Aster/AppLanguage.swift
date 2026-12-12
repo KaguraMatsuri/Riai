@@ -89,14 +89,14 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 }
 
 enum AppText: String, CaseIterable {
-    case language, followSystem, languageScope
+    case language, followSystem
     case newChat, browse, searchGrok, back, forward, reload, toggleSidebar, useGlass
     case openInBrowser, zoomIn, zoomOut, actualSize, localFavorites, noFavorites
     case showApp, settings, quit, opening, clearingSiteData, signInBlocked, signInBlockedDetail
     case returnToGrok, signInAgain, pageUnavailable, removeFavorite, addFavorite, shareAddress, shareHelp
     case activeDownloads, showInFinder, close, savedFile, saveFailed, downloadFailed
     case quickAccess, showInMenuBar, useHotKey, hotKeyUnavailable
-    case glassDetail, usageRules, webAppearance, localData, recentVisits, clearRecent
-    case resetSiteData, localDataDetail, confirmReset, cancel, clear, resetDetail
+    case webAppearance, localData, recentVisits, clearRecent
+    case resetSiteData, confirmReset, cancel, clear, resetDetail
     case signIn, continueSignIn, pageProcessExited, ok, untitledChat, untitledProject
 }

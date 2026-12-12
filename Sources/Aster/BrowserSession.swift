@@ -84,8 +84,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         self.library = Library(defaults: defaults)
         self.languageSelection = defaults.string(forKey: "appLanguage").flatMap(AppLanguage.init(rawValue:)) ?? .automatic
         self.automaticLanguage = Self.detectLanguage(defaults)
-        self.usesGlassStyle = (defaults.object(forKey: "styleSidebar") as? Bool) ??
-            (defaults.object(forKey: "useNativeNavigation") as? Bool) ?? true
+        self.usesGlassStyle = (defaults.object(forKey: "styleSidebar") as? Bool) ?? true
         super.init()
     }
 

@@ -3,23 +3,17 @@
 
 import argparse
 import json
+import plistlib
 import shutil
 import struct
 import subprocess
 import tempfile
+import uuid
 import zlib
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ICON_SIZES = {
-    32: "icon_32x32.png",
-    64: "icon_32x32@2x.png",
-    128: "icon_128x128.png",
-    256: "icon_256x256.png",
-    512: "icon_512x512.png",
-    1024: "icon_512x512@2x.png",
-}
 
 
 def transparent_png(width, height):
@@ -31,9 +25,10 @@ def transparent_png(width, height):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
 
 
-def replace_artwork(catalog, iconset, character):
+def replace_artwork(catalog, character):
     manifest = json.loads((catalog / "manifest.json").read_text())
-    foreground_count = atlas_count = preview_count = 0
+    foreground_count = atlas_count = 0
+    previews = []
     for rendition in manifest["renditions"]:
         name = rendition["name"]
         width, height = rendition["width"], rendition["height"]
@@ -48,12 +43,44 @@ def replace_artwork(catalog, iconset, character):
             atlas_count += 1
         elif kind in ("image", "link") and name.startswith("Icon") and width == height:
             filename = content["preview"] if kind == "link" else content["file"]
-            shutil.copyfile(iconset / ICON_SIZES[width], catalog / filename)
-            preview_count += 1
+            # Leave the flat renditions empty until Icon Services renders the new stack.
+            (catalog / filename).write_bytes(transparent_png(width, height))
+            previews.append((width, catalog / filename))
         elif kind in ("image", "link", "raw-payload"):
             raise ValueError(f"Unexpected bitmap rendition: {name}")
-    if (foreground_count, atlas_count, preview_count) != (1, 1, 7):
+    if (foreground_count, atlas_count, len(previews)) != (1, 1, 7):
         raise ValueError("The input does not match the MT-Aigis icon catalog layout")
+    return previews
+
+
+def render_previews(scar, catalog, work):
+    contents = work / "Preview.app/Contents"
+    executable = contents / "MacOS/Preview"
+    executable.parent.mkdir(parents=True)
+    resources = contents / "Resources"
+    resources.mkdir()
+    (contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": f"local.riai.preview.{uuid.uuid4()}",
+        "CFBundleExecutable": "Preview",
+        "CFBundlePackageType": "APPL",
+        "CFBundleIconName": "Icon",
+        "CFBundleVersion": "1",
+    }))
+    subprocess.run([scar, "compile", catalog, "--out", resources / "Assets.car"], check=True)
+    subprocess.run(["swiftc", ROOT / "Scripts/IconPreviews.swift", "-o", executable], check=True)
+    subprocess.run([executable, work], check=True)
+
+
+def preserve_mask_alpha(output):
+    # scar 0.5.4 sets the opaque bit on re-encoded LZFSE bitmaps, even with
+    # transparent corners. Match the template's four large icons and one atlas.
+    data = output.read_bytes()
+    for chunks, count in [(1, 3), (4, 2)]:
+        opaque = struct.pack("<4sIII4s", b"MLEC", 3, 4, chunks, b"KCBC")
+        transparent = struct.pack("<4sIII4s", b"MLEC", 1, 4, chunks, b"KCBC")
+        if data.count(opaque) == count:
+            data = data.replace(opaque, transparent)
+    output.write_bytes(data)
 
 
 def main():
@@ -64,16 +91,23 @@ def main():
     args = parser.parse_args()
     character = ROOT / "Packaging/Riai.icon/Assets/Character.png"
 
-    with tempfile.TemporaryDirectory(prefix="riai-icon-") as work:
+    build = ROOT / ".build"
+    build.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="riai-icon-", dir=build) as work:
         work = Path(work)
         catalog = work / "catalog"
-        iconset = work / "Riai.iconset"
         output = work / "Assets.car"
-        subprocess.run([args.scar.resolve(), "decompile", args.template.resolve(), "--out", catalog], check=True)
-        subprocess.run(["swift", ROOT / "Scripts/Icon.swift", character, iconset], check=True)
-        replace_artwork(catalog, iconset, character)
-        subprocess.run([args.scar.resolve(), "compile", catalog, "--out", output], check=True)
+        scar = args.scar.resolve()
+        subprocess.run([scar, "decompile", args.template.resolve(), "--out", catalog], check=True)
+        previews = replace_artwork(catalog, character)
+        render_previews(scar, catalog, work)
+        for size, destination in previews:
+            shutil.copyfile(work / f"{size}.png", destination)
+        subprocess.run([scar, "compile", catalog, "--out", output], check=True)
+        preserve_mask_alpha(output)
         info = json.loads(subprocess.check_output(["assetutil", "--info", output]))
+        if any(row.get("Opaque") for row in info):
+            raise ValueError("The compiled icon catalog lost mask transparency")
         appearances = {row.get("Appearance") for row in info if row.get("AssetType") == "IconImageStack"}
         if appearances != {"NSAppearanceNameAqua", "NSAppearanceNameDarkAqua", "ISAppearanceTintable"}:
             raise ValueError("The compiled catalog is missing the expected icon appearances")

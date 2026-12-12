@@ -6,8 +6,7 @@
     {
       "layers" : [
         {
-          "image-name" : "Character.png",
-          "name" : "Character"
+          "image-name" : "Character.png"
         }
       ],
       "shadow" : { "kind" : "neutral", "opacity" : 0.5 },

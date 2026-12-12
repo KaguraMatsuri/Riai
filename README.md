@@ -15,7 +15,9 @@ open dist/Riai.app
 
 macOS 26 及更新系统使用分层图标，macOS 15 使用标准图标。具备 Xcode 26 或更新版本的 `actool` 时，打包脚本会编译 `Packaging/Riai.icon`。仅使用 Command Line Tools 时，脚本会打入仓库中的 `Packaging/Assets.car`。它沿用 MT-Aigis 的分层结构，角色图层及标准图标的各尺寸均已换成 Riai。
 
-更新角色后，可运行 `python3 Scripts/rebuild-icon-catalog.py --scar /path/to/scar --template /path/to/MT-Aigis/resources/Assets.car` 重新生成预编译资源。模板来自 MT-Aigis 提交 `dc829025`，已用 scar 0.5.4 验证。
+角色前景位于 `Packaging/Riai.icon/Assets/Character.png`。1024 像素画布内的角色以 842 像素为最长边，中心向右偏移 8 像素、向下偏移 42 像素。macOS 26 起由系统应用圆角遮罩和玻璃效果。macOS 15 的底板遮罩在 `Scripts/Icon.swift` 中绘制，四边内缩 104 像素，圆角半径为 186 像素，角色位于底板之上。
+
+更新角色后，可在 macOS 26 或更新系统上运行 `python3 Scripts/rebuild-icon-catalog.py --scar /path/to/scar --template /path/to/MT-Aigis/resources/Assets.car` 重新生成预编译资源。模板来自 MT-Aigis 提交 `dc829025`，已用 scar 0.5.4 验证。`Scripts/IconPreviews.swift` 通过临时应用获取系统渲染的各尺寸预览。
 
 ## 使用
 

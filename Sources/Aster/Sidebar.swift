@@ -8,17 +8,6 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Image(systemName: "asterisk")
-                    .font(.system(size: 16, weight: .black))
-                    .foregroundStyle(.white)
-                    .frame(width: 29, height: 29)
-                    .background(.indigo.gradient, in: .rect(cornerRadius: 9))
-                Text("Riai").font(.system(size: 21, weight: .semibold, design: .rounded))
-                    .fixedSize()
-                Spacer()
-            }.padding(.horizontal, 18).padding(.vertical, 14)
-
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("筛选侧栏", text: $query)
@@ -32,7 +21,7 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 10).frame(height: 32)
             .background(.quaternary.opacity(0.55), in: .capsule)
-            .padding(.horizontal, 12).padding(.bottom, 8)
+            .padding(.horizontal, 12).padding(.vertical, 8)
             .help("筛选侧栏  ⇧⌘F")
 
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,6 +42,7 @@ struct Sidebar: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .background { SidebarScrollIndicator() }
             .disabled(session.clearing)
             Divider().padding(.horizontal, 14)
             HStack(spacing: 10) {

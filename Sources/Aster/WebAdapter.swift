@@ -352,7 +352,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         return true;
     }
     function refresh() {
-        if (disposed) return;
+        if (disposed || (document.hidden && panel?.isConnected && !panel.offsetWidth)) return;
         if (!panel) { attach(); return; }
         if (!root.isConnected || !main.isConnected || !panel.isConnected || !root.contains(panel) ||
             !style.isConnected || getComputedStyle(root).visibility !== 'hidden' ||
@@ -367,9 +367,13 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     addEventListener('resize', schedule);
     addEventListener('visibilitychange', schedule);
     addEventListener('pagehide', disposePage, {once:true});
-    for (const delay of [0, 120, 240, 400, 500, 700, 850]) {
-        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        if (disposed || panel || attach()) break;
+    const bootStarted = performance.now();
+    let documentLoadedAt;
+    while (!disposed && !panel && !attach()) {
+        const now = performance.now();
+        if (document.readyState === 'complete') documentLoadedAt ??= now;
+        if (now - bootStarted >= 8500 || (documentLoadedAt !== undefined && now - documentLoadedAt >= 3800)) break;
+        await new Promise(resolve => setTimeout(resolve, 180));
     }
     return !!panel;
     """#

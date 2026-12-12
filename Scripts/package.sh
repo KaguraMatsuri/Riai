@@ -2,18 +2,42 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' Packaging/Info.plist)
-swift build -c release --product Aster
-bin=$(swift build -c release --show-bin-path)
 mkdir -p dist
 stage=$(mktemp -d "$PWD/.build/$app_name.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/image/$app_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 "$bin/Aster" "$app/Contents/MacOS/$app_name"
+if [[ -n "${RIAI_UNIVERSAL_SDK:-}" ]]; then
+    build_for_architecture() {
+        local architecture=$1
+        local arguments=(-c release --scratch-path ".build/riai-$architecture"
+                         --triple "$architecture-apple-macosx15.0" --sdk "$RIAI_UNIVERSAL_SDK")
+        swift build "${arguments[@]}" --product Aster >&2
+        swift build "${arguments[@]}" --show-bin-path
+    }
+    arm_bin=$(build_for_architecture arm64)
+    intel_bin=$(build_for_architecture x86_64)
+    lipo -create "$arm_bin/Aster" "$intel_bin/Aster" -output "$app/Contents/MacOS/$app_name"
+else
+    swift build -c release --product Aster
+    bin=$(swift build -c release --show-bin-path)
+    install -m 755 "$bin/Aster" "$app/Contents/MacOS/$app_name"
+fi
 install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-swift Scripts/Icon.swift "$stage/$app_name.iconset"
+icon_source="Packaging/$app_name.icon"
+swift Scripts/Icon.swift "$icon_source/Assets/Character.png" "$stage/$app_name.iconset"
 iconutil -c icns "$stage/$app_name.iconset" -o "$app/Contents/Resources/$app_name.icns"
+# Icon Composer variants require the asset catalog compiler from Xcode 26 or newer.
+if xcrun --find actool >/dev/null 2>&1; then
+    xcrun actool "$icon_source" --compile "$app/Contents/Resources" --app-icon "$app_name" \
+        --output-partial-info-plist "$stage/icon-info.plist" \
+        --target-device mac --minimum-deployment-target 15.0 --platform macosx
+    test -s "$app/Contents/Resources/Assets.car"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $app_name" "$app/Contents/Info.plist"
+else
+    echo "Xcode actool unavailable. Packaging the standard macOS icon."
+fi
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --verbose=2 "$app"
 if [[ -e "dist/$app_name.app" ]]; then

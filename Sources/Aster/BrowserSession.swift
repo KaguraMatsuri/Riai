@@ -24,7 +24,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     var websiteOnly = false { didSet { if oldValue != websiteOnly { resetSidebar() } } }
     var sidebarCollapsed = false
     private var sidebarState: SidebarState = .preparing
-    private var prefersNativeSidebar: Bool { enhanced && !websiteOnly && !background }
+    private var prefersNativeSidebar: Bool { enhanced && !websiteOnly }
     var isPreparingSidebar: Bool { prefersNativeSidebar && sidebarState == .preparing }
     var canPresentSidebar: Bool { prefersNativeSidebar && sidebarState == .native }
     private var usesNativeSidebar: Bool { isPreparingSidebar || canPresentSidebar }
@@ -59,9 +59,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             defaults.set(enhanced, forKey: "useNativeNavigation")
             resetSidebar()
         }
-    }
-    var background = false {
-        didSet { if background != oldValue { resetSidebar() } }
     }
 
     @ObservationIgnored private let dataStore: WKWebsiteDataStore
@@ -112,10 +109,37 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private static let pageChrome = #"""
     if (location.origin === 'https://grok.com') {
         const style = document.createElement('style');
-        style.textContent = 'header [data-testid="conversation-title"] { visibility: hidden !important; }';
+        style.textContent = `
+            header [data-testid="conversation-title"] { visibility: hidden !important; }
+            :root[data-desktop-ui] {
+                accent-color: var(--riai-system-accent, AccentColor);
+                --grok-accent: var(--riai-system-accent, AccentColor) !important;
+                --grok-bg-accent-secondary: color-mix(in srgb, var(--grok-accent) 14%, transparent) !important;
+                --grok-bg-accent-secondary-hover: color-mix(in srgb, var(--grok-accent) 18%, transparent) !important;
+                --grok-bg-accent-secondary-active: color-mix(in srgb, var(--grok-accent) 24%, transparent) !important;
+                --grok-border-accent-primary: var(--grok-accent) !important;
+                --grok-border-focus-primary: var(--grok-accent) !important;
+                --grok-text-accent-primary: color-mix(in srgb, var(--grok-accent) 72%, CanvasText) !important;
+                --grok-bg-text-selection: color-mix(in srgb, var(--grok-accent) 25%, transparent) !important;
+            }
+        `;
         document.head.append(style);
     }
     """#
+
+    func refreshWebsiteAccent() {
+        guard let view, let url = view.url, Site.destination(url) == .web else { return }
+        var color: NSColor?
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = NSColor.controlAccentColor.usingColorSpace(.sRGB)
+        }
+        guard let color else { return }
+        let rgb = [color.redComponent, color.greenComponent, color.blueComponent]
+            .map { String(Int(($0 * 255).rounded())) }.joined(separator: " ")
+        view.callAsyncJavaScript(
+            "if (location.origin === 'https://grok.com') document.documentElement?.style.setProperty('--riai-system-accent', color)",
+            arguments: ["color": "rgb(\(rgb))"], in: nil, in: .defaultClient, completionHandler: nil)
+    }
 
     func shutDown() {
         settle?.cancel()
@@ -278,6 +302,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         committed = true
         if sidebarState == .website, webView.url.map(Site.canEnhance) == true { resetSidebar() }
         readState()
+        refreshWebsiteAccent()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -288,6 +313,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         finishInterval()
         committed = true
         readState()
+        refreshWebsiteAccent()
     }
 
     private func failed(_ webView: WKWebView, _ error: Error) {

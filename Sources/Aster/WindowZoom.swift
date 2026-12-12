@@ -67,7 +67,7 @@ struct TitleBarDoubleClick: NSViewRepresentable {
                   let screen = window.screen, isTitleBar(event.locationInWindow, in: window) else { return false }
             let frame = zoom.nextFrame(current: window.frame, visible: screen.visibleFrame)
             consumedDown = true
-            window.setFrame(frame, display: true, animate: false)
+            window.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
             return true
         }
 

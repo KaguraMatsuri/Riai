@@ -84,7 +84,7 @@ struct Sidebar: View {
                         .help(row.kind == .project ? "管理项目" : "管理对话")
                 }
             }
-            .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(selected ? Color.indigo.opacity(0.14) : .clear))
+            .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(selected ? Color.accentColor.opacity(0.14) : .clear))
             .contextMenu {
                 Button("打开") { session.activate(row) }
                 if row.manageable {
@@ -141,13 +141,13 @@ struct Sidebar: View {
                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: symbol).frame(width: 18).foregroundStyle(Color.indigo.opacity(isCurrent ? 1 : 0.82))
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(Color.accentColor.opacity(isCurrent ? 1 : 0.82))
                 Text(name).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
             }.frame(minHeight: 28).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(isCurrent ? Color.indigo.opacity(0.14) : .clear))
+        .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(isCurrent ? Color.accentColor.opacity(0.14) : .clear))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }

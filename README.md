@@ -4,7 +4,7 @@
 
 ## 运行
 
-需要 macOS 26 或更新系统、Swift 6.2 或更新工具链及 macOS 26 以上 SDK。已在 Apple Silicon 上构建。使用本机架构生成应用和磁盘映像。
+运行需要 macOS 15 或更新系统。构建需要 Swift 6.2 或更新工具链及 macOS 26 或更新 SDK。打包默认使用本机架构。将 `RIAI_UNIVERSAL_SDK` 指向支持 Apple Silicon 和 Intel 的 macOS SDK（例如 macOS 26.5 SDK），即可生成通用版本。
 
 ```sh
 Scripts/package.sh
@@ -12,6 +12,8 @@ open dist/Riai.app
 ```
 
 也可以打开 `dist/Riai.dmg`，把 Riai 拖入应用程序文件夹。使用本地临时签名，未公证。首次使用请在网页中登录 Grok 账号。WebKit 使用独立的持久化网站数据，无法直接继承 Safari 的登录状态。
+
+使用 Xcode 26 或更新版本的 `actool` 打包时，会编译 `Packaging/Riai.icon` 的分层图标，让 macOS 26 及更新系统处理深色、透明和着色外观。macOS 15 使用同一角色的标准图标。只有 Command Line Tools 时，打包会使用标准图标。
 
 ## 使用
 
@@ -28,7 +30,8 @@ open dist/Riai.app
 | 偏好设置 | ⌘, |
 | 全局唤起 | 在设置中开启 ⌥⌘G |
 
-- 双击主窗口标题栏空白处可铺满当前屏幕的可用区域。再次双击可恢复此前的位置和大小。跨屏或可用区域改变后，恢复时会尽量让窗口保持在屏幕内。若系统直接以最大化尺寸启动且没有此前尺寸记录，首次还原使用居中窗口。
+- 双击主窗口标题栏空白处可铺满当前屏幕的可用区域。再次双击可恢复此前的位置和大小。窗口缩放动画遵循 macOS 的「减少动态效果」设置。跨屏或可用区域改变后，恢复时会尽量让窗口保持在屏幕内。若系统直接以最大化尺寸启动且没有此前尺寸记录，首次还原使用居中窗口。
+- Riai 使用 macOS 的浅色、深色和强调色。Grok 网页的主题设为「系统」时也会随系统切换，部分网页强调色使用 macOS 的颜色。
 - 默认使用原生侧栏。Riai 按 Grok 已载入的顺序显示分组、项目和聊天，最多 200 项。点击条目会触发网页上对应的按钮或链接。若 Grok 自身的侧栏已收起，Riai 会尝试展开一次以读取条目，这可能改变官网保存的侧栏展开状态。收起原生侧栏后，聊天区占满整个窗口。
 - 点击原生侧栏项目或对话旁的省略号，或右键点击条目并选择「管理…」，即可打开 Grok 的条目菜单。菜单操作与确认由 Grok 处理。
 - 网页结构无法识别时只显示官网界面。点击「网页侧栏」可访问官网的完整列表和分页。通过「浏览」菜单中的「恢复原生侧栏」切回。可在设置中关闭原生侧栏。适配受 [Grok 使用规则](https://spacexsi.com/legal/acceptable-use-policy) 及网页版本影响。
@@ -65,7 +68,7 @@ Scripts/benchmark.sh
 
 | 文件 | 职责与取舍 |
 | --- | --- |
-| `Package.swift` | 用 SwiftPM 声明 macOS 26 可执行目标与测试目标，不需额外运行时依赖。 |
+| `Package.swift` | 用 SwiftPM 声明 macOS 15 可执行目标与测试目标，不需额外运行时依赖。 |
 | `.gitignore` | 排除本机 SwiftPM 缓存、打包产物与 Finder 元数据，构建产物可从源码重新生成。 |
 | `Sources/Aster/AsterApp.swift` | 使用 SwiftUI 场景、菜单和可调整宽度的分栏。通过 NSViewRepresentable 挂载已有浏览器，视图更新不会触发网页重载。 |
 | `Sources/Aster/WindowZoom.swift` | 使用窗口本地事件检测标题栏双击，排除交互控件、全屏及附属面板。仅在当前窗口生命周期中记录还原尺寸和坐标。 |
@@ -76,12 +79,13 @@ Scripts/benchmark.sh
 | `Sources/Aster/FileTransfers.swift` | 通过 WKDownloadDelegate、NSSavePanel 和同目录临时文件完成下载，下载中断时保留原文件。 |
 | `Sources/Aster/HotKey.swift` | 用系统热键注册接口接收用户开启的组合键，无需读取全局键盘事件。 |
 | `Packaging/Info.plist` | 为本机应用声明包标识、图标、系统版本与相机和麦克风用途说明。 |
-| `Scripts/Icon.swift` | 用 Core Graphics 生成各分辨率的原创图标，打包时转为 ICNS。 |
+| `Packaging/Riai.icon` | Icon Composer 源文件，角色为透明 PNG，背景可独立编辑。 |
+| `Scripts/Icon.swift` | 用同一角色生成标准图标的各分辨率资源，打包时转为 ICNS。 |
 | `Scripts/package.sh` | 组合 SwiftPM 的 Release 可执行文件与应用资源，临时签名、制盘并校验，供自用安装。 |
 | `Scripts/test.sh` | 使用 Swift Testing 和选定工具链中的插件，兼容当前独立命令行工具。 |
 | `Scripts/benchmark.sh` | 分进程启动三个 Release 对照组，并单列 WebKit 候选进程，便于排查内存归属。 |
 | `Tests/AsterTests/LibraryTests.swift` | 使用隔离的偏好域测试地址分类、数据清除、去重、收藏和消息验证，不依赖在线账号。 |
-| `Tests/AsterTests/BrowserTests.swift` | 在临时 WKWebView 上测试按钮和链接导航、侧栏互斥、分组折叠、前后台、网页回退、草稿保留和委托注册，另设可选的公开站点检查。 |
+| `Tests/AsterTests/BrowserTests.swift` | 在临时 WKWebView 上测试导航、侧栏延迟加载和回退、分组折叠、草稿保留和委托注册，另设可选的公开站点检查。 |
 | `Tests/AsterTests/WindowZoomTests.swift` | 通过 AppKit 窗口及模拟屏幕坐标检查双击、手动移动、跨屏和还原行为。 |
 | `Tests/AsterTests/Benchmarks.swift` | 使用真实 WebKit 加载同一模拟长页面，记录主进程内存、脚本往返和首次布局，便于复现单页切换路径。 |
 | `README.md` | 记录安装、快捷键、隐私边界、验证方法和测试结果。 |

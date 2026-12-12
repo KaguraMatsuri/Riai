@@ -18,18 +18,6 @@ struct AsterApp: App {
                 .onChange(of: hotKey, initial: true) { _, enabled in
                     shortcut.setEnabled(enabled) { present() }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
-                    session.background = true
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
-                    session.background = false
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { notice in
-                    if let window = notice.object as? NSWindow, window === session.view?.window { session.background = true }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { notice in
-                    if let window = notice.object as? NSWindow, window === session.view?.window { session.background = false }
-                }
         }
         .defaultSize(width: 1260, height: 830)
         .windowToolbarStyle(.unified)
@@ -93,6 +81,7 @@ struct AsterApp: App {
 struct Workspace: View {
     let session: BrowserSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @ViewState private var query = ""
     @FocusState private var filtering: Bool
 
@@ -202,9 +191,12 @@ struct Workspace: View {
         .task {
             await Task.yield()
             session.start()
-            session.background = false
+            session.refreshWebsiteAccent()
         }
-        .onDisappear { session.background = true }
+        .onChange(of: colorScheme) { _, _ in session.refreshWebsiteAccent() }
+        .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
+            session.refreshWebsiteAccent()
+        }
     }
 }
 

@@ -51,10 +51,6 @@ struct BrowserTests {
         try await waitFor("client-side navigation") { session.current?.title == "Renamed" }
         #expect(session.library.recent.count == 1)
         #expect(session.library.loaded.count == 2)
-        session.background = true
-        #expect(session.library.loaded.isEmpty)
-        session.background = false
-        try await waitFor("foreground") { session.library.loaded.count == 2 }
         session.websiteOnly = true
         #expect(session.library.loaded.isEmpty)
         let display = try await view.evaluateJavaScript("getComputedStyle(document.querySelector('aside')).display")
@@ -221,6 +217,36 @@ struct BrowserTests {
         #expect(session.view === view)
         let draft = try await view.evaluateJavaScript("document.querySelector('textarea').value")
         #expect(draft as? String == "draft")
+    }
+
+    @Test func sidebarStaysReservedWhenTheWebsiteMountsItsNavigationLate() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: store)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.frame = NSRect(x: 0, y: 0, width: 1180, height: 740)
+        view.loadHTMLString("""
+            <title>Late navigation</title>
+            <style>body{display:flex;margin:0} aside{width:254px;height:100vh} main{flex:1}</style>
+            <main>Page</main>
+            <script>
+            setTimeout(() => {
+                const aside = document.createElement('aside');
+                aside.innerHTML = '<a href="/c/123456">Conversation</a>';
+                document.body.prepend(aside);
+            }, 3200);
+            </script>
+            """, baseURL: Site.home)
+        try await waitFor("document ready") { session.title == "Late navigation" }
+        #expect(session.showsSidebar)
+        #expect(session.isPreparingSidebar)
+        try await waitFor("late sidebar") { session.canPresentSidebar }
+        #expect(session.showsSidebar)
+        #expect(!session.isPreparingSidebar)
     }
 
     @Test func blockedSignInIsRecoverable() async throws {

@@ -3,6 +3,25 @@ import Testing
 @testable import Aster
 
 struct LibraryTests {
+    @Test func sharedSignInRedirectsStayInsideWebKit() throws {
+        // Representative redirects, with no live credentials or dependency on the order of providers.
+        for route in [
+            "x.com/i/oauth2/authorize", "accounts.x.ai/oauth/callback", "accounts.spacexsi.com/",
+            "auth.grok.com/", "auth.grokipedia.com/", "auth.grokusercontent.com/"
+        ] {
+            let url = try #require(URL(string: "https://\(route)?state=fixture"))
+            #expect(Site.destination(url) == .account, "Rejected sign-in route: \(route)")
+            #expect(!Site.canEnhance(url))
+            #expect(SidebarLink(url, "Sign in") == nil)
+        }
+        for bad in ["http://auth.grokipedia.com/", "https://auth.grokipedia.com:8443/",
+                    "https://auth.grokipedia.com.example.org/", "https://grokipedia.com/",
+                    "https://other.grokipedia.com/", "https://name@auth.grokipedia.com/"] {
+            let url = try #require(URL(string: bad))
+            #expect(Site.destination(url) != .account)
+        }
+    }
+
     @Test func routes() throws {
         for address in ["https://grok.com.attacker.example", "https://grok.com:8443", "http://grok.com/", "https://x.com/post"] {
             #expect(Site.destination(try #require(URL(string: address))) == .external)

@@ -3,6 +3,7 @@ import Observation
 
 enum Site {
     static let home = URL(string: "https://grok.com/")!
+    static let signIn = URL(string: "https://grok.com/sign-in?return_to=%2F")!
     static let imagine = URL(string: "https://grok.com/imagine")!
 
     enum Destination { case web, account, external, block }
@@ -19,8 +20,10 @@ enum Site {
                 return .account
             }
             return .web
+        // Shared sign-in can visit each service's authentication host before returning to Grok.
+        // https://docs.grok.com/x-subscription/sign-in-domains
         case "accounts.x.ai", "accounts.spacexsi.com", "auth.grok.com",
-             "auth.grokusercontent.com", "appleid.apple.com", "account.apple.com":
+             "auth.grokusercontent.com", "auth.grokipedia.com", "appleid.apple.com", "account.apple.com":
             return .account
         case "x.com", "api.x.com", "twitter.com", "api.twitter.com":
             if ["/i/oauth", "/oauth/", "/i/flow/login", "/login"].contains(where: url.path.hasPrefix) {

@@ -17,6 +17,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private(set) var loading = false
     private(set) var clearing = false
     private(set) var failure: String?
+    private(set) var blockedLoginHost: String?
     var filterRequest = 0
     var websiteOnly = false { didSet { updateAdapter() } }
     var enhanced: Bool {
@@ -35,6 +36,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var settle: Task<Void, Never>?
     @ObservationIgnored private var popup: NSWindow?
     @ObservationIgnored private var popupClose: NSObjectProtocol?
+    @ObservationIgnored private var signingIn: Set<ObjectIdentifier> = []
     @ObservationIgnored private var committed = false
     @ObservationIgnored private var lastCommitted: URL?
     @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
@@ -75,6 +77,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         settle?.cancel()
         adapter.stop()
         closePopup()
+        signingIn.removeAll()
+        blockedLoginHost = nil
         observations.removeAll()
         view?.navigationDelegate = nil
         view?.uiDelegate = nil
@@ -104,6 +108,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func navigate(_ target: URL) {
         guard Site.destination(target) == .web, let view else { return }
+        blockedLoginHost = nil
         if current?.url == target, failure == nil, !view.isLoading { focus(); return }
         failure = nil
         if let item = Site.item(target), let entry = (view.backForwardList.backList.reversed() + view.backForwardList.forwardList)
@@ -115,9 +120,18 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func retry() {
+        if blockedLoginHost != nil { restartSignIn(); return }
         failure = nil
         if let view, view.url != nil, view.reload() != nil { return }
         navigate(lastCommitted ?? Site.home)
+    }
+
+    func restartSignIn() {
+        // Start a fresh flow instead of replaying a single-use authorization response.
+        closePopup()
+        blockedLoginHost = nil
+        failure = nil
+        view?.load(URLRequest(url: Site.signIn))
     }
 
     func showWebsite() {
@@ -178,6 +192,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === view else { return }
+        blockedLoginHost = nil
         finishInterval()
         pageInterval = Self.trace.beginInterval("Page navigation")
         committed = false
@@ -194,6 +209,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url, Site.destination(url) == .web {
+            signingIn.remove(ObjectIdentifier(webView))
+        }
         guard webView === view else { return }
         finishInterval()
         committed = true
@@ -248,9 +266,17 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         if target.absoluteString == "about:blank" { return .allow }
         if target.scheme == "blob" && fromSite { return .allow }
         switch Site.destination(target) {
-        case .web, .account: return .allow
+        case .web: return .allow
+        case .account:
+            if action.targetFrame?.isMainFrame == true { signingIn.insert(ObjectIdentifier(webView)) }
+            return .allow
         case .external:
-            if action.navigationType == .linkActivated && action.sourceFrame.isMainFrame {
+            let login = signingIn.contains(ObjectIdentifier(webView)) || webView.url.map(Site.destination) == .account
+            if login && action.navigationType != .linkActivated {
+                // Do not forward an OAuth redirect or expose its query string in the UI.
+                blockedLoginHost = target.host()
+                if popup?.contentView === webView { closePopup() }
+            } else if action.navigationType == .linkActivated && action.sourceFrame.isMainFrame {
                 NSWorkspace.shared.open(target)
             }
             return .cancel
@@ -305,6 +331,7 @@ extension BrowserSession: WKUIDelegate {
     }
 
     private func releasePopup() {
+        if let child = popup?.contentView { signingIn.remove(ObjectIdentifier(child)) }
         if let popupClose { NotificationCenter.default.removeObserver(popupClose) }
         popupClose = nil
         popup = nil

@@ -72,6 +72,30 @@ struct BrowserTests {
         #expect(view.uiDelegate == nil)
     }
 
+    @Test func blockedSignInIsRecoverable() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: store)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        let hop = try #require(URL(string: "https://auth.grokipedia.com/"))
+        view.loadHTMLString("<title>Test sign-in</title>", baseURL: hop)
+        try await waitFor("shared login host") { !view.isLoading && view.url == hop && view.title == "Test sign-in" }
+        _ = try? await view.evaluateJavaScript("location.replace('https://unknown.invalid/return?code=fixture&state=test')")
+        try await waitFor("blocked login notice") { session.blockedLoginHost == "unknown.invalid" }
+        #expect(session.shareableURL == nil)
+        #expect(session.library.recent.isEmpty)
+        #expect(view.url == hop)
+        view.loadHTMLString("<title>Welcome</title>", baseURL: Site.home)
+        try await waitFor("return to site") { session.title == "Welcome" }
+        #expect(session.blockedLoginHost == nil)
+        #expect(session.failure == nil)
+        #expect(view === session.view)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
     func publicHome() async throws {
         _ = NSApplication.shared
@@ -117,8 +141,7 @@ struct BrowserTests {
         session.start(at: nil)
         let view = try #require(session.view)
         view.frame = NSRect(x: 0, y: 0, width: 1100, height: 760)
-        let login = try #require(URL(string: "https://grok.com/sign-in?return_to=%2F"))
-        view.load(URLRequest(url: login))
+        session.restartSignIn()
         // Public landing screen only. Never fill or submit the form, or inspect field values.
         let hasEmailOption = """
         [...document.querySelectorAll('input[type=email],input[autocomplete=username],button,a')].some(el =>

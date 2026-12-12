@@ -106,7 +106,17 @@ struct Workspace: View {
                 } else {
                     ProgressView(session.clearing ? "正在清除网站数据…" : "正在打开…")
                 }
-                if let error = session.failure {
+                if let host = session.blockedLoginHost {
+                    ContentUnavailableView {
+                        Label("登录跳转被拦截", systemImage: "lock.trianglebadge.exclamationmark")
+                    } description: {
+                        Text("Aster 未允许登录页自动跳转到 \(host)。可先回到 Grok 检查登录状态，或重新登录。")
+                    } actions: {
+                        Button("返回 Grok") { session.navigate(Site.home) }.buttonStyle(.borderedProminent)
+                        Button("重新登录") { session.restartSignIn() }
+                    }
+                    .background(.regularMaterial)
+                } else if let error = session.failure {
                     ContentUnavailableView {
                         Label("无法打开网页", systemImage: "network.slash")
                     } description: {

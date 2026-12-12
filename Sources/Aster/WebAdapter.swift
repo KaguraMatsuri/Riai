@@ -139,6 +139,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     const ids = new WeakMap();
     let controls = new Map(), counter = 0, last, root, panel, main, style, observer, parentObserver;
     let disposed = false, timer, skipAutoExpand = false;
+    let invalidSince;
     let managedRow, priorInputs, renameField;
     const send = rows => {
         const next = JSON.stringify(rows);
@@ -232,10 +233,15 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         return items;
     }
     function activate(key,id,title,management) {
+        if (disposed || key !== ticket) return false;
+        if (hasOpenDialog()) return true;
         const control = controls.get(id);
         const e = control?.element;
-        if (disposed || key !== ticket || !e?.isConnected || !panel?.contains(e) ||
-            e.matches('[aria-disabled=true],:disabled,[data-icon-button]') || label(e) !== title) return false;
+        if (!e?.isConnected || !panel?.contains(e) ||
+            e.matches('[aria-disabled=true],:disabled,[data-icon-button]') || label(e) !== title) {
+            schedule();
+            return true;
+        }
         if (e.tagName === 'A' && (e.origin !== location.origin || !/^\/(c|chat|project|projects)\//.test(e.pathname))) return false;
         if (management) {
             const menu = managementButton(e, control.kind);
@@ -276,6 +282,21 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     function schedule() {
         if (disposed || timer) return;
         timer = setTimeout(() => { timer = null; refresh(); }, 100);
+    }
+    function hasOpenDialog() {
+        const dialogs = document.querySelectorAll(
+            '[data-base-ui-portal] :is([role="dialog"],[role="alertdialog"])[data-open], dialog[open]'
+        );
+        return [...dialogs].some(dialog => dialog.getClientRects().length && getComputedStyle(dialog).visibility === 'visible');
+    }
+    function waitForSidebar() {
+        invalidSince ??= performance.now();
+        if (performance.now() - invalidSince < 900) {
+            schedule();
+            return;
+        }
+        detach();
+        send([]);
     }
     function attach() {
         const target = document.querySelector('aside#app-sidebar');
@@ -354,14 +375,23 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     function refresh() {
         if (disposed || (document.hidden && panel?.isConnected && !panel.offsetWidth)) return;
         if (!panel) { attach(); return; }
+        // Grok makes its application shell inert while a portal dialog is open.
+        // Keep the column width and the last good rows until the dialog closes.
+        if (hasOpenDialog()) {
+            invalidSince = undefined;
+            schedule();
+            return;
+        }
         if (!root.isConnected || !main.isConnected || !panel.isConnected || !root.contains(panel) ||
             !style.isConnected || getComputedStyle(root).visibility !== 'hidden' ||
             panel.matches('[inert],[aria-hidden=true]')) {
-            detach(); send([]); schedule(); return;
+            waitForSidebar();
+            return;
         }
         updateRenameField();
         const items = snapshot();
-        if (!items.length) { detach(); send([]); return; }
+        if (!items.length) { waitForSidebar(); return; }
+        invalidSince = undefined;
         send(items);
     }
     addEventListener('resize', schedule);

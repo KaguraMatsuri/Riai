@@ -219,6 +219,75 @@ struct BrowserTests {
         #expect(draft as? String == "draft")
     }
 
+    @Test func deleteDialogKeepsTheSidebarAndContentInPlace() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: store)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.frame = NSRect(x: 0, y: 0, width: 1100, height: 720)
+        view.loadHTMLString("""
+            <title>Current conversation</title>
+            <style>
+              body { margin:0 }
+              [data-app-shell] { display:flex }
+              aside { width:254px;height:100vh }
+              aside button { width:220px;height:36px }
+              section { flex:1 }
+              [role=dialog] { position:fixed;left:50%;top:50%;width:280px;transform:translate(-50%,-50%) }
+            </style>
+            <div data-app-shell>
+                <div><aside id="app-sidebar">
+                    <button aria-keyshortcuts="Meta+J">New chat</button>
+                    <div data-reorder-item><button id="chat" draggable="true">Fixture conversation</button></div>
+                </aside></div>
+                <section><main>Conversation</main></section>
+            </div>
+            <div data-base-ui-portal>
+                <div role="dialog" hidden>
+                    <button id="confirm">Delete</button>
+                </div>
+            </div>
+            <script>
+              const panel = document.getElementById('app-sidebar');
+              const dialog = document.querySelector('[role=dialog]');
+              window.showFixtureConfirmation = () => {
+                  panel.setAttribute('aria-hidden','true');
+                  dialog.hidden = false;
+                  dialog.setAttribute('data-open','');
+              };
+              document.getElementById('confirm').onclick = () => {
+                  dialog.remove();
+                  document.getElementById('chat').remove();
+                  history.replaceState(null, '', '/');
+                  setTimeout(() => panel.removeAttribute('aria-hidden'), 250);
+              };
+            </script>
+            """, baseURL: try #require(URL(string: "https://grok.com/c/abcdef")))
+        try await waitFor("initial sidebar") { session.canPresentSidebar && session.library.loaded.count == 2 }
+        _ = try await view.evaluateJavaScript("showFixtureConfirmation();void 0")
+        try await Task.sleep(for: .milliseconds(1050))
+        #expect(session.showsSidebar)
+        let dialogCentered = try await view.evaluateJavaScript("""
+            (()=>{
+                const r = document.querySelector('[role=dialog]').getBoundingClientRect();
+                return r.x + r.width / 2 === innerWidth / 2 && document.querySelector('section').offsetLeft === 0;
+            })()
+            """)
+        #expect(dialogCentered as? Bool == true)
+        _ = try await view.evaluateJavaScript("document.getElementById('confirm').click();void 0")
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(session.showsSidebar)
+        try await waitFor("sidebar after deletion") { session.library.loaded.count == 1 }
+        #expect(session.showsSidebar)
+        let webSidebar = try await view.evaluateJavaScript("getComputedStyle(document.getElementById('app-sidebar')).visibility")
+        #expect(webSidebar as? String == "hidden")
+        #expect(session.view === view)
+    }
+
     @Test func sidebarStaysReservedWhenTheWebsiteMountsItsNavigationLate() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

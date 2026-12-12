@@ -15,6 +15,7 @@ struct AsterApp: App {
     var body: some Scene {
         Window("Riai", id: "main") {
             Workspace(session: session)
+                .onAppear { setStandardDockIcon() }
                 .onChange(of: hotKey, initial: true) { _, enabled in
                     shortcut.setEnabled(enabled) { present() }
                 }
@@ -65,6 +66,15 @@ struct AsterApp: App {
     private func zoom(by delta: CGFloat) {
         guard let view = session.view else { return }
         view.pageZoom = min(2, max(0.6, view.pageZoom + delta))
+    }
+
+    private func setStandardDockIcon() {
+        let bundle = Bundle.main
+        guard bundle.object(forInfoDictionaryKey: "CFBundleIconName") == nil,
+              let file = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+              let url = bundle.url(forResource: file, withExtension: nil),
+              let icon = NSImage(contentsOf: url) else { return }
+        NSApp.applicationIconImage = icon
     }
 
     private func present() {

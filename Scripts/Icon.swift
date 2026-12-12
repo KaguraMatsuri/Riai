@@ -12,9 +12,6 @@ try FileManager.default.createDirectory(at: directory, withIntermediateDirectori
 let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
 let tile = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
                   cornerWidth: 185, cornerHeight: 185, transform: nil)
-let colors = [CGColor(red: 0.94, green: 0.88, blue: 1, alpha: 1),
-              CGColor(red: 0.77, green: 0.68, blue: 0.91, alpha: 1)]
-let gradient = CGGradient(colorsSpace: rgb, colors: colors as CFArray, locations: [0, 1])!
 
 for size in [16, 32, 128, 256, 512] {
     for density in [1, 2] {
@@ -29,14 +26,12 @@ for size in [16, 32, 128, 256, 512] {
         context.saveGState()
         context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 24 * scale,
                           color: CGColor(gray: 0, alpha: 0.25))
-        context.setFillColor(colors[1])
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.addPath(tile)
         context.fillPath()
         context.restoreGState()
         context.addPath(tile)
         context.clip()
-        context.drawLinearGradient(gradient, start: CGPoint(x: 250, y: 920), end: CGPoint(x: 810, y: 100),
-                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
         context.interpolationQuality = .high
         context.draw(character, in: CGRect(x: 0, y: 0, width: 1024, height: 1024))
         guard let rendered = context.makeImage(),

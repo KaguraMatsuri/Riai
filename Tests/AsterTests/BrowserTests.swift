@@ -30,6 +30,8 @@ struct BrowserTests {
         #expect(session.files.responds(to: NSSelectorFromString("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:")))
         #expect(!view.configuration.websiteDataStore.isPersistent)
         view.frame = NSRect(x: 0, y: 0, width: 1050, height: 700)
+        #expect(session.enhanced)
+        session.enhanced = false
         let html = """
         <title>Fixture - Grok</title><style>body { display:flex; margin:0 } aside {width:240px;height:100vh} main {flex:1}</style>
         <aside><a href="/c/abcdef">Chat</a><a href="/project/xyz123">Project</a></aside>
@@ -70,6 +72,70 @@ struct BrowserTests {
         #expect(session.view == nil)
         #expect(view.navigationDelegate == nil)
         #expect(view.uiDelegate == nil)
+    }
+
+    @Test func replacesGrokButtonSidebarWithoutDuplicatingIt() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: store)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.frame = NSRect(x: 0, y: 0, width: 1180, height: 740)
+        #expect(!session.showsSidebar)
+        view.loadHTMLString("""
+        <title>App shell</title>
+        <style>
+          body{margin:0} [data-app-shell]{display:flex} aside{width:254px;height:100vh}
+          aside button{display:block;width:220px;height:36px} section{flex:1}
+        </style>
+        <div data-app-shell>
+            <div><aside id="app-sidebar">
+                <button aria-keyshortcuts="Meta+J">New chat</button>
+                <div data-reorder-item>
+                    <button aria-expanded="true" aria-controls="group" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                      onclick="this.removeAttribute('aria-controls');this.setAttribute('aria-expanded','false')">Projects</button>
+                    <button data-project-row>Design</button>
+                    <button data-icon-button>Ignore menu</button>
+                    <button id="entry" onclick="document.title='Opened'">Today</button>
+                </div>
+                <button data-account-trigger>Private account name</button>
+            </aside></div>
+            <section><div role="main"><textarea>draft</textarea><button>Not a row</button></div></section>
+            <span><button aria-controls="app-sidebar">Sidebar</button></span>
+        </div>
+        """, baseURL: Site.home)
+        try await waitFor("Grok sidebar") { session.showsSidebar }
+        #expect(session.library.loaded.map(\.kind) == [.newChat, .group, .project, .chat, .account])
+        #expect(session.library.loaded.last?.title == "账户与设置")
+        let geometry = """
+        [getComputedStyle(document.querySelector('#app-sidebar')).visibility,
+         document.querySelector('section').offsetLeft,
+         document.querySelector('[aria-controls=app-sidebar]').offsetWidth].join(',')
+        """
+        let native = try await view.evaluateJavaScript(geometry)
+        #expect(native as? String == "hidden,0,0")
+        session.activate(try #require(session.library.loaded.first(where: { $0.kind == .group })))
+        try await waitFor("group button") { session.library.loaded.first(where: { $0.kind == .group })?.expanded == false }
+        session.activate(try #require(session.library.loaded.first(where: { $0.kind == .chat })))
+        try await waitFor("chat button") { session.title == "Opened" }
+        session.sidebarCollapsed = true
+        #expect(!session.showsSidebar)
+        let collapsed = try await view.evaluateJavaScript(geometry)
+        #expect(collapsed as? String == "hidden,0,0")
+        session.sidebarCollapsed = false
+        session.showWebsite()
+        #expect(!session.showsSidebar)
+        let original = try await view.evaluateJavaScript(geometry)
+        #expect((original as? String)?.hasPrefix("visible,254,") == true)
+        session.websiteOnly = false
+        try await waitFor("native restoration") { session.showsSidebar }
+        _ = try await view.evaluateJavaScript("document.querySelector('aside').replaceWith(document.createElement('nav'));void 0")
+        try await waitFor("unknown layout") { !session.showsSidebar }
+        let draft = try await view.evaluateJavaScript("document.querySelector('textarea').value")
+        #expect(draft as? String == "draft")
     }
 
     @Test func blockedSignInIsRecoverable() async throws {

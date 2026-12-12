@@ -1,17 +1,24 @@
 import WebKit
 
-/// An optional, disposable view of the navigation links already rendered by the site.
-/// This object never owns the browser, the account session or any persistent state.
+struct NavigationRow: Identifiable, Equatable {
+    enum Kind: String { case newChat, group, project, chat, tool, account }
+    let id: Int
+    let kind: Kind
+    let title: String
+    let selected: Bool
+    let expanded: Bool?
+    let url: URL?
+}
+
 @MainActor
 final class WebAdapter: NSObject, WKScriptMessageHandler {
     static let world = WKContentWorld.world(name: "Aster.Navigation")
     private weak var browser: WKWebView?
     private var ticket: String?
     var isRunning: Bool { ticket != nil }
-    private var expiration: Task<Void, Never>?
-    private var receive: (([SidebarLink]) -> Void)?
+    private var receive: (([NavigationRow]) -> Void)?
 
-    func start(in view: WKWebView, receive: @escaping ([SidebarLink]) -> Void) {
+    func start(in view: WKWebView, receive: @escaping ([NavigationRow]) -> Void) {
         stop()
         guard let url = view.url, Site.canEnhance(url) else { return }
         let key = UUID().uuidString
@@ -20,21 +27,25 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         self.receive = receive
         let controller = view.configuration.userContentController
         controller.add(self, contentWorld: Self.world, name: "navigationRows")
-        expiration = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, self?.ticket == key else { return }
-            self?.stop()
-        }
         view.callAsyncJavaScript(Self.install, arguments: ["ticket": key], in: nil, in: Self.world) { [weak self] result in
             if case .failure = result, self?.ticket == key { self?.stop() }
+        }
+    }
+
+    func activate(_ row: NavigationRow) {
+        guard let key = ticket, let browser, let url = browser.url, Site.canEnhance(url) else { return }
+        browser.callAsyncJavaScript("return globalThis.asterNavigation?.activate(key, id, title) === true",
+            arguments: ["key": key, "id": row.id, "title": row.title], in: nil, in: Self.world) { [weak self] result in
+            guard self?.ticket == key else { return }
+            if (try? result.get() as? Bool) != true { self?.stop() }
         }
     }
 
     func stop() {
         guard let key = ticket else { return }
         ticket = nil
-        expiration?.cancel()
-        expiration = nil
+        receive?([])
+        receive = nil
         if let view = browser {
             let controller = view.configuration.userContentController
             controller.removeScriptMessageHandler(forName: "navigationRows", contentWorld: Self.world)
@@ -42,8 +53,6 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
                                      in: nil, in: Self.world, completionHandler: nil)
         }
         browser = nil
-        receive?([])
-        receive = nil
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -53,99 +62,204 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
               let url = browser.url, Site.canEnhance(url),
               let body = message.body as? [String: Any],
               let key = body["ticket"] as? String, key == ticket else { return }
-        guard let links = Self.decode(body["rows"]) else { stop(); return }
-        expiration?.cancel()
-        expiration = nil
-        receive?(links)
+        if let rows = body["rows"] as? [Any], rows.isEmpty {
+            receive?([])
+        } else if let rows = Self.decode(body["rows"]) {
+            receive?(rows)
+        } else {
+            stop()
+        }
     }
 
-    static func decode(_ payload: Any?) -> [SidebarLink]? {
-        guard let rows = payload as? [[String: String]], (1...200).contains(rows.count) else { return nil }
-        var seen = Set<URL>()
-        var result = [SidebarLink]()
+    static func decode(_ payload: Any?) -> [NavigationRow]? {
+        guard let rows = payload as? [[String: Any]], (1...200).contains(rows.count) else { return nil }
+        var seen = Set<Int>()
+        var result = [NavigationRow]()
         for row in rows {
-            guard let path = row["path"], path.utf8.count <= 180, path.hasPrefix("/"),
-                  let title = row["title"], !title.isEmpty, title.count <= 160,
-                  let link = SidebarLink(URL(string: "https://grok.com" + path), title) else { return nil }
-            if seen.insert(link.url).inserted { result.append(link) }
+            guard let id = row["id"] as? Int, id > 0, seen.insert(id).inserted,
+                  let raw = row["kind"] as? String, let kind = NavigationRow.Kind(rawValue: raw),
+                  let title = row["title"] as? String, !title.isEmpty, title.count <= 160 else { return nil }
+            var url: URL?
+            if let path = row["path"] as? String {
+                guard path.utf8.count <= 180, path.hasPrefix("/"),
+                      let link = SidebarLink(URL(string: "https://grok.com" + path), title) else { return nil }
+                url = link.url
+            }
+            result.append(NavigationRow(id: id, kind: kind, title: title,
+                selected: row["selected"] as? Bool == true, expanded: row["expanded"] as? Bool, url: url))
         }
         return result
     }
 
-    // No document-wide mutation observer, network interception, synthetic clicks or background fetches.
+    // Only inspect the navigation panel. A click from Swift resolves to an existing
+    // button in this document, never to an arbitrary selector or a private API.
     static let install = #"""
     if (location.origin !== 'https://grok.com' || self !== top) return;
     globalThis.asterNavigation?.dispose();
-    let panel, main, observer, resize, parentObserver, style, timer, previous, disposed = false;
-    const send = rows => webkit.messageHandlers.navigationRows.postMessage({ticket, rows});
+    const ids = new WeakMap();
+    let controls = new Map(), counter = 0, last, root, panel, main, style, observer, parentObserver;
+    let disposed = false, timer, expanded = false;
+    const send = rows => {
+        const next = JSON.stringify(rows);
+        if (last === next) return;
+        last = next;
+        webkit.messageHandlers.navigationRows.postMessage({ticket, rows});
+    };
+    const label = e => {
+        if (e.hasAttribute("data-account-trigger")) return "账户与设置";
+        if (e.matches('[aria-keyshortcuts="Meta+J"]')) return "新建聊天";
+        return (e.innerText?.trim().split("\n")[0] || e.textContent || e.getAttribute("aria-label") || "").trim().slice(0,150);
+    };
+    function snapshot() {
+        const items = [], next = new Map();
+        const exact = panel.id === "app-sidebar";
+        for (const e of panel.querySelectorAll(exact ? 'button,a[href]' : 'a[href]')) {
+            if (items.length >= 200) break;
+            let path, kind;
+            if (e.tagName === 'A') {
+                if (e.origin !== location.origin || !/^\/(c|chat|project|projects)\/[a-zA-Z0-9_-]{6,128}$/.test(e.pathname)) continue;
+                path = e.pathname;
+                kind = path.startsWith('/p') ? 'project' : 'chat';
+            } else {
+                if (e.matches('[data-icon-button], [aria-disabled=true], :disabled') ||
+                    e.offsetWidth < 110 || !e.offsetHeight || e.closest('[inert],[aria-hidden=true]')) continue;
+                if (e.hasAttribute('data-account-trigger')) kind = 'account';
+                else if (e.matches('[aria-keyshortcuts="Meta+J"]') || e.querySelector('use[href$="-plus-circle-filled"]')) kind = 'newChat';
+                else if (e.hasAttribute('data-project-row')) kind = 'project';
+                else if (e.hasAttribute('aria-expanded') && (e.hasAttribute('aria-controls') ||
+                         (e.hasAttribute('aria-keyshortcuts') && e.closest('[data-reorder-item]')))) kind = 'group';
+                else if (e.closest('[data-reorder-item]')) kind = 'chat';
+                else kind = 'tool';
+            }
+            const title = label(e);
+            if (!title) continue;
+            if (!ids.has(e)) ids.set(e, ++counter);
+            const id = ids.get(e);
+            const selected = e.matches('[aria-current=page],[aria-current=true],[aria-selected=true],[data-active=true],[data-selected=true]') ||
+                (path && path === location.pathname) || false;
+            const expanded = e.hasAttribute('aria-expanded') ? e.getAttribute('aria-expanded') === 'true' : undefined;
+            items.push({id,kind,title,selected,...(path ? {path} : {}),...(expanded === undefined ? {} : {expanded})});
+            next.set(id,e);
+        }
+        controls = next;
+        return items;
+    }
+    function activate(key,id,title) {
+        const e = controls.get(id);
+        if (disposed || key !== ticket || !e?.isConnected || !panel?.contains(e) ||
+            e.matches('[aria-disabled=true],:disabled,[data-icon-button]') || label(e) !== title) return false;
+        if (e.tagName === 'A' && (e.origin !== location.origin || !/^\/(c|chat|project|projects)\//.test(e.pathname))) return false;
+        e.click();
+        schedule();
+        return true;
+    }
+    function detach() {
+        observer?.disconnect();
+        parentObserver?.disconnect();
+        style?.remove();
+        root?.removeAttribute('data-aster-navigation');
+        controls.clear();
+        root = panel = main = style = null;
+    }
     function dispose(key) {
         if ((key && key !== ticket) || disposed) return;
         disposed = true;
         clearTimeout(timer);
-        observer?.disconnect();
-        parentObserver?.disconnect();
-        resize?.disconnect();
-        removeEventListener("pagehide", fail);
-        style?.remove();
-        panel?.removeAttribute("data-aster-navigation");
+        removeEventListener('resize', schedule);
+        removeEventListener('pagehide', disposePage);
+        removeEventListener('visibilitychange', schedule);
+        detach();
         delete globalThis.asterNavigation;
     }
-    function fail() { dispose(); send([]); }
-    globalThis.asterNavigation = {dispose};
-    addEventListener("pagehide", fail, {once:true});
-    const rows = node => {
-        const items = new Map();
-        for (const a of node.querySelectorAll("a[href]")) {
-            if (a.origin !== location.origin || !/^\/(c|chat|project|projects)\/[a-zA-Z0-9_-]{6,128}$/.test(a.pathname)) continue;
-            const title = (a.getAttribute("aria-label") || a.textContent || "").trim().slice(0,150);
-            if (title) items.set(a.pathname, {path:a.pathname, title});
-            if (items.size >= 200) break;
-        }
-        return [...items.values()];
-    };
-    function refresh() {
-        if (disposed) return;
-        if (!main.isConnected || !panel.isConnected || !style.isConnected ||
-            getComputedStyle(panel).display !== "none" || innerWidth < 740) return fail();
-        const data = rows(panel);
-        if (!data.length) return fail();
-        const signature = JSON.stringify(data);
-        if (signature !== previous) { previous = signature; send(data); }
-    }
+    function disposePage() { send([]); dispose(); }
+    globalThis.asterNavigation = {dispose,activate};
     function schedule() {
-        clearTimeout(timer);
-        timer = setTimeout(refresh, 180);
+        if (disposed || timer) return;
+        timer = setTimeout(() => { timer = null; refresh(); }, 100);
     }
     function attach() {
-        main = document.querySelector('main,[role="main"]');
-        if (!main || innerWidth < 740) return false;
-        const candidates = [...document.querySelectorAll('aside,nav,[role="navigation"]')].filter(el => {
-            const box = el.getBoundingClientRect();
-            return !el.contains(main) && !main.contains(el) && box.left >= -1 && box.left < 90 &&
-                box.width > 120 && box.width < innerWidth * 0.48 && box.height > innerHeight * 0.55 && rows(el).length;
-        });
-        panel = candidates.find(el => candidates.every(other => el.contains(other)));
-        if (!panel) return false;
+        const target = document.querySelector('aside#app-sidebar');
+        const content = document.querySelector('main,[role="main"]');
+        let candidate = target;
+        if (!candidate) {
+            if (!content) return false;
+            const options = [...document.querySelectorAll('aside,nav,[role="navigation"]')].filter(e => {
+                const b = e.getBoundingClientRect();
+                return !content.contains(e) && !e.contains(content) && b.left >= -1 && b.left < 90 &&
+                    b.width >= 120 && b.width < innerWidth * 0.48 && b.height > innerHeight * 0.55 &&
+                    e.querySelector('a[href^="/c/"],a[href^="/project/"],a[href^="/chat/"],a[href^="/projects/"]');
+            });
+            candidate = options.find(e=>options.every(other=>e.contains(other)));
+        }
+        if (!candidate) return false;
+        const shell = target?.closest('[data-app-shell]');
+        const column = shell && target.parentElement.parentElement === shell ? target.parentElement : candidate;
+        const stage = shell && [...shell.children].find(e=>e.tagName==='SECTION' && !e.contains(target));
+        const detail = stage || content;
+        if (!detail || column.contains(detail) || detail.contains(column) || column.contains(document.activeElement) &&
+           document.activeElement.matches('textarea,input,[contenteditable=true]')) return false;
+        // Grok unmounts its rows while collapsed. Expand once using the site's own
+        // sidebar control. Never expand groups, paginate, or activate account actions.
+        if (target && (target.hasAttribute('inert') || target.getAttribute('aria-hidden')==='true')) {
+            if (!expanded && !document.hidden && innerWidth >= 840) {
+                const toggle = [...document.querySelectorAll('button[aria-expanded=false]')].find(
+                    b=>b.getAttribute('aria-controls')==='app-sidebar' || b.querySelector('use[href$="-layout-sidebar-left"]'));
+                if (toggle && !toggle.disabled) { expanded = true; toggle.click(); schedule(); }
+            }
+            return false;
+        }
+        const box = candidate.getBoundingClientRect();
+        if (box.width < 120 || box.height < innerHeight * 0.5 || box.left > 90 || box.left < -1) return false;
+        panel = candidate;
+        root = column;
+        main = detail;
+        const items = snapshot();
+        if (!items.length) { detach(); return false; }
         const before = main.getBoundingClientRect();
-        panel.setAttribute("data-aster-navigation", ticket);
+        const width = Math.round(box.width);
+        root.setAttribute('data-aster-navigation', ticket);
         style = document.createElement("style");
-        style.textContent = '[data-aster-navigation="' + ticket + '"] { display: none !important; }';
+        const selector = '[data-aster-navigation="' + ticket + '"]';
+        // Keep the real rows laid out so Grok can update its navigation, even when hidden.
+        style.textContent = selector + '{ position:absolute!important; top:0!important; left:0!important; width:'+width+
+            'px!important; height:100%!important; visibility:hidden!important; pointer-events:none!important; }' +
+            selector + ' * {visibility:hidden!important;pointer-events:none!important;}' +
+            (target ? 'button[aria-controls="app-sidebar"],button[aria-expanded]:has(use[href*="layout-sidebar-left"]){display:none!important;}' : '');
         document.head.append(style);
         const after = main.getBoundingClientRect();
-        if (after.width < before.width + 40 && after.left > before.left - 40) { fail(); return true; }
+        if (getComputedStyle(root).visibility !== 'hidden' ||
+            (after.width < before.width + 40 && after.left > before.left - 40 && before.left > 40)) {
+            detach(); return false;
+        }
         observer = new MutationObserver(schedule);
-        observer.observe(panel, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:["href","aria-label"]});
+        observer.observe(panel, {childList:true, subtree:true, characterData:true, attributes:true,
+            attributeFilter:['href','aria-label','aria-current','aria-selected','aria-expanded','data-selected','data-active','inert','aria-hidden']});
         parentObserver = new MutationObserver(schedule);
-        parentObserver.observe(panel.parentElement, {childList:true});
-        resize = new ResizeObserver(schedule);
-        resize.observe(main);
-        resize.observe(document.documentElement);
-        refresh();
+        parentObserver.observe(root.parentElement, {childList:true});
+        if (root !== panel) parentObserver.observe(root, {childList:true});
+        if (shell?.parentElement) parentObserver.observe(shell.parentElement, {childList:true});
+        parentObserver.observe(document.head, {childList:true});
+        send(items);
         return true;
     }
-    for (const delay of [0, 300, 800, 1500]) {
+    function refresh() {
+        if (disposed) return;
+        if (!panel) { attach(); return; }
+        if (!root.isConnected || !main.isConnected || !panel.isConnected || !root.contains(panel) ||
+            !style.isConnected || getComputedStyle(root).visibility !== 'hidden' ||
+            panel.matches('[inert],[aria-hidden=true]')) {
+            detach(); send([]); schedule(); return;
+        }
+        const items = snapshot();
+        if (!items.length) { detach(); send([]); return; }
+        send(items);
+    }
+    addEventListener('resize', schedule);
+    addEventListener('visibilitychange', schedule);
+    addEventListener('pagehide', disposePage, {once:true});
+    for (const delay of [0, 250, 600, 1200, 2400, 4000]) {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-        if (disposed || attach()) break;
+        if (disposed || panel || attach()) break;
     }
     return null;
     """#

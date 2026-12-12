@@ -35,8 +35,10 @@ enum Site {
     }
 
     static func canEnhance(_ url: URL) -> Bool {
-        guard destination(url) == .web, url.query == nil, url.fragment == nil else { return false }
-        return url.path == "/" || url.path.isEmpty || url.path == "/imagine" || item(url) != nil
+        guard destination(url) == .web, url.fragment == nil else { return false }
+        let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard parameters.allSatisfy({ ["rid", "ref", "model", "tab"].contains($0.name) }) else { return false }
+        return url.path == "/" || url.path.isEmpty || ["/imagine", "/library", "/projects", "/history", "/files", "/tasks"].contains(url.path) || item(url) != nil
     }
 
     // Only retain known resource paths. Never persist authentication queries or fragments.
@@ -82,7 +84,7 @@ struct SidebarLink: Identifiable, Equatable, Codable, Sendable {
 final class Library {
     private(set) var recent: [SidebarLink] = []
     private(set) var favorites: [SidebarLink] = []
-    private(set) var loaded: [SidebarLink] = []
+    private(set) var loaded: [NavigationRow] = []
     @ObservationIgnored private let defaults: UserDefaults
     private static let key = "favorites.v1"
 
@@ -109,7 +111,7 @@ final class Library {
         defaults.set(try? JSONEncoder().encode(favorites), forKey: Self.key)
     }
 
-    func replaceLoaded(_ links: [SidebarLink]) {
+    func replaceLoaded(_ links: [NavigationRow]) {
         if loaded != links { loaded = links }
     }
 

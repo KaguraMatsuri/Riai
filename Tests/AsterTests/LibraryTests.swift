@@ -66,10 +66,11 @@ struct LibraryTests {
     }
 
     @Test @MainActor func adapterValidation() {
-        let row = ["title": "Demo", "path": "/c/123456"]
-        #expect(WebAdapter.decode([row, row])?.count == 1)
-        #expect(WebAdapter.decode([row, ["path": "//evil.example/c/123456", "title": "link"]]) == nil)
-        #expect(WebAdapter.decode([["title": "auth", "path": "/auth/sign-in"]]) == nil)
+        let row: [String: Any] = ["id": 1, "kind": "chat", "title": "Demo", "path": "/c/123456"]
+        #expect(WebAdapter.decode([row])?.count == 1)
+        #expect(WebAdapter.decode([row, row]) == nil)
+        #expect(WebAdapter.decode([row, ["id": 2, "kind": "chat", "path": "//evil.example/c/123456", "title": "link"]]) == nil)
+        #expect(WebAdapter.decode([["id": 1, "kind": "chat", "title": "auth", "path": "/auth/sign-in"]]) == nil)
         #expect(WebAdapter.decode(Array(repeating: row, count: 201)) == nil)
         #expect(WebAdapter.decode([]) == nil)
     }

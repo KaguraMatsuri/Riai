@@ -19,10 +19,18 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private(set) var failure: String?
     private(set) var blockedLoginHost: String?
     var filterRequest = 0
-    var websiteOnly = false { didSet { updateAdapter() } }
+    var websiteOnly = false { didSet { if oldValue != websiteOnly { updateAdapter() } } }
+    var sidebarCollapsed = false
+    var canPresentSidebar: Bool { enhanced && !websiteOnly && !library.loaded.isEmpty }
+    var showsSidebar: Bool { canPresentSidebar && !sidebarCollapsed }
+
+    func activate(_ row: NavigationRow) {
+        guard canPresentSidebar, library.loaded.contains(row) else { return }
+        adapter.activate(row)
+    }
     var enhanced: Bool {
         didSet {
-            defaults.set(enhanced, forKey: "enhanced")
+            defaults.set(enhanced, forKey: "useNativeNavigation")
             updateAdapter()
         }
     }
@@ -46,7 +54,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         self.dataStore = dataStore
         self.defaults = defaults
         self.library = Library(defaults: defaults)
-        self.enhanced = defaults.bool(forKey: "enhanced")
+        self.enhanced = defaults.object(forKey: "useNativeNavigation") as? Bool ?? true
         super.init()
     }
 

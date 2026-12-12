@@ -17,8 +17,6 @@ struct Sidebar: View {
                 Text("Aster").font(.system(size: 21, weight: .semibold, design: .rounded))
                     .fixedSize()
                 Spacer()
-                Button("新对话", systemImage: "square.and.pencil") { session.navigate(Site.home) }
-                    .labelStyle(.iconOnly).buttonStyle(.plain).font(.title3).help("新对话  ⌘N")
             }.padding(.horizontal, 18).padding(.vertical, 14)
 
             HStack(spacing: 6) {
@@ -37,30 +35,20 @@ struct Sidebar: View {
             .padding(.horizontal, 12).padding(.bottom, 8)
             .help("筛选侧栏  ⇧⌘F")
 
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rows = library.loaded.filter { term.isEmpty || $0.title.localizedStandardContains(term) }
             let favorites = filtered(library.favorites)
-            let loaded = filtered(library.loaded)
-            let projects = loaded.filter { $0.kind == .project }
-            let chats = loaded.filter { $0.kind == .chat }
-            let displayed = Set((favorites + loaded).map(\.url))
-            let recent = filtered(library.recent).filter { !displayed.contains($0.url) }
-
             List {
-                if query.isEmpty {
-                    entry("新对话", "square.and.pencil", isCurrent: session.url == Site.home) { session.navigate(Site.home) }
+                ForEach(rows) { row in
+                    navigationEntry(row)
+                }
+                if term.isEmpty && !rows.contains(where: { $0.title.lowercased() == "imagine" }) {
                     entry("Imagine", "photo.on.rectangle.angled", isCurrent: session.url == Site.imagine) { session.navigate(Site.imagine) }
-                    entry("完整历史与项目", "clock.arrow.circlepath") { session.showWebsite() }
-                        .help("展开官网侧栏，可按 ⌘K 搜索全部对话和媒体")
                 }
                 links("本机收藏", favorites, icon: "star")
-                links("项目", projects, icon: "folder")
-                links("已载入的对话", chats, icon: "bubble.left")
-                links("最近访问", recent, icon: "clock")
-                if displayed.isEmpty && recent.isEmpty {
-                    Section(query.isEmpty ? "最近访问" : "没有匹配的条目") {
-                        Text(query.isEmpty ? "本次打开的对话和项目会显示在这里。" : "在网页中按 ⌘K 搜索完整历史。")
-                            .font(.callout).foregroundStyle(.secondary).lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                if rows.isEmpty && favorites.isEmpty && !term.isEmpty {
+                    Text("按 ⌘K 在 Grok 中搜索全部对话").font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .listStyle(.sidebar)
@@ -70,10 +58,44 @@ struct Sidebar: View {
             HStack(spacing: 10) {
                 SettingsLink { Label("设置", systemImage: "gearshape") }.buttonStyle(.plain)
                 Spacer()
-                Button("完整网页", systemImage: "globe") { session.showWebsite() }
+                Button("网页侧栏", systemImage: "globe") { session.showWebsite() }
                     .font(.callout).buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("显示官网的完整界面  ⌃⌘S")
+                    .help("改用官网侧栏管理对话和项目")
             }.lineLimit(1).padding(.horizontal, 18).padding(.vertical, 15)
+        }
+    }
+
+    @ViewBuilder private func navigationEntry(_ row: NavigationRow) -> some View {
+        let selected = row.selected || (row.url != nil && row.url == session.current?.url)
+        if row.kind == .group {
+            Button {
+                session.activate(row)
+            } label: {
+                HStack {
+                    Text(row.title).font(.callout.weight(.semibold))
+                    Spacer()
+                    Image(systemName: row.expanded == true ? "chevron.down" : "chevron.right").font(.caption2)
+                }
+                .foregroundStyle(.secondary).padding(.top, 9).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        } else {
+            entry(row.title, symbol(for: row), isCurrent: selected) { session.activate(row) }
+                .help(row.title)
+                .contextMenu {
+                    Button("打开") { session.activate(row) }
+                    Button("在网页侧栏中管理") { session.showWebsite() }
+                }
+        }
+    }
+
+    private func symbol(for row: NavigationRow) -> String {
+        switch row.kind {
+        case .newChat: "square.and.pencil"
+        case .project: row.expanded == true ? "folder.fill" : "folder"
+        case .chat: "bubble.left"
+        case .account: "person.crop.circle"
+        case .tool: "square.grid.2x2"
+        case .group: "chevron.down"
         }
     }
 
@@ -139,8 +161,8 @@ struct Preferences: View {
                 }
             }
             Section {
-                Toggle("同步当前网页侧栏（实验性）", isOn: $session.enhanced)
-                Text("仅在你有权使用此功能时开启。读取已载入的项目与对话标题和链接，保留在内存中。网页结构不兼容时恢复原布局。")
+                Toggle("使用原生侧栏替代 Grok 侧栏", isOn: $session.enhanced)
+                Text("跟随 Grok 已载入的导航、项目和聊天顺序。数据只保留在内存中，无法识别时自动使用网页侧栏。")
                     .font(.callout).foregroundStyle(.secondary)
                 Link("查看 Grok 使用规则", destination: URL(string: "https://spacexsi.com/legal/acceptable-use-policy")!)
             } header: { Text("原生侧栏") }

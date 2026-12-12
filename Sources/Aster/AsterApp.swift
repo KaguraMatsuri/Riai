@@ -41,17 +41,21 @@ struct AsterApp: App {
             CommandMenu("浏览") {
                 Button("筛选侧栏") {
                     present()
-                    session.websiteOnly = false
+                    session.sidebarCollapsed = false
                     session.filterRequest += 1
-                }.keyboardShortcut("f", modifiers: [.command, .shift])
+                }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(!session.canPresentSidebar)
                 Divider()
                 Button("后退") { session.view?.goBack() }.keyboardShortcut("[").disabled(!session.canGoBack)
                 Button("前进") { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
                 Button("重新载入") { session.retry() }.keyboardShortcut("r")
                 Divider()
-                Button(session.websiteOnly ? "显示原生侧栏" : "显示完整网页") {
+                Button(session.sidebarCollapsed ? "显示侧栏" : "隐藏侧栏") {
+                    session.sidebarCollapsed.toggle()
+                }.keyboardShortcut("s", modifiers: [.command, .control]).disabled(!session.canPresentSidebar)
+                Button(session.websiteOnly ? "恢复原生侧栏" : "使用网页侧栏") {
                     session.websiteOnly.toggle()
-                }.keyboardShortcut("s", modifiers: [.command, .control])
+                    session.sidebarCollapsed = false
+                }.disabled(!session.enhanced)
                 Button("在浏览器中打开") { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Divider()
@@ -88,12 +92,14 @@ struct AsterApp: App {
 
 struct Workspace: View {
     let session: BrowserSession
-    @ViewState private var columns: NavigationSplitViewVisibility = .all
     @ViewState private var query = ""
     @FocusState private var filtering: Bool
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
+        NavigationSplitView(columnVisibility: Binding(
+            get: { session.showsSidebar ? .all : .detailOnly },
+            set: { if session.canPresentSidebar { session.sidebarCollapsed = $0 == .detailOnly } }
+        )) {
             Sidebar(session: session, query: $query, filtering: $filtering)
                 .frame(minWidth: 224, idealWidth: 255, maxWidth: 380)
                 .navigationSplitViewColumnWidth(min: 224, ideal: 255, max: 380)
@@ -132,10 +138,17 @@ struct Workspace: View {
                 TransferStatus(files: session.files)
             }
             .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    Button(session.websiteOnly ? "显示原生侧栏" : "显示完整网页", systemImage: "sidebar.left") {
-                        session.websiteOnly.toggle()
-                    }.help("切换原生侧栏与完整网页  ⌃⌘S")
+                if session.canPresentSidebar || session.websiteOnly {
+                    ToolbarItem(placement: .navigation) {
+                        Button(session.showsSidebar ? "隐藏侧栏" : "显示原生侧栏", systemImage: "sidebar.left") {
+                            if session.websiteOnly {
+                                session.websiteOnly = false
+                                session.sidebarCollapsed = false
+                            } else {
+                                session.sidebarCollapsed.toggle()
+                            }
+                        }.help("显示或隐藏侧栏  ⌃⌘S")
+                    }
                 }
                 ToolbarItemGroup(placement: .navigation) {
                     Button("后退", systemImage: "chevron.left") { session.view?.goBack() }
@@ -167,14 +180,7 @@ struct Workspace: View {
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("")
         .frame(minWidth: 810, minHeight: 525)
-        .onChange(of: session.websiteOnly, initial: true) { _, web in
-            withAnimation(.easeInOut(duration: 0.18)) { columns = web ? .detailOnly : .all }
-            if web { session.focus() }
-        }
-        .onChange(of: columns) { _, value in
-            let hidden = value == .detailOnly
-            if session.websiteOnly != hidden { session.websiteOnly = hidden }
-        }
+        .background { TitleBarDoubleClick() }
         .onChange(of: session.filterRequest) { _, _ in
             Task { @MainActor in
                 await Task.yield()

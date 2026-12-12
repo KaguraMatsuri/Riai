@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>local.matsuri.Aster</string>
-    <key>CFBundleName</key><string>Aster</string>
-    <key>CFBundleDisplayName</key><string>Aster</string>
-    <key>CFBundleExecutable</key><string>Aster</string>
-    <key>CFBundleIconFile</key><string>Aster.icns</string>
+    <key>CFBundleName</key><string>Riai</string>
+    <key>CFBundleDisplayName</key><string>Riai</string>
+    <key>CFBundleExecutable</key><string>Riai</string>
+    <key>CFBundleIconFile</key><string>Riai.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleShortVersionString</key><string>0.3.0</string>
-    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>0.3.1</string>
+    <key>CFBundleVersion</key><string>6</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>

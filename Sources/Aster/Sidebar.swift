@@ -14,7 +14,7 @@ struct Sidebar: View {
                     .foregroundStyle(.white)
                     .frame(width: 29, height: 29)
                     .background(.indigo.gradient, in: .rect(cornerRadius: 9))
-                Text("Aster").font(.system(size: 21, weight: .semibold, design: .rounded))
+                Text("Riai").font(.system(size: 21, weight: .semibold, design: .rounded))
                     .fixedSize()
                 Spacer()
             }.padding(.horizontal, 18).padding(.vertical, 14)
@@ -168,8 +168,8 @@ struct Preferences: View {
     var body: some View {
         Form {
             Section("快捷访问") {
-                Toggle("在菜单栏显示 Aster", isOn: $menuBar)
-                Toggle("使用 ⌥⌘G 唤起 Aster", isOn: $hotKey)
+                Toggle("在菜单栏显示 Riai", isOn: $menuBar)
+                Toggle("使用 ⌥⌘G 唤起 Riai", isOn: $hotKey)
                 if hotKey && shortcut.unavailable {
                     Text("此快捷键不可用，请检查系统和其他应用的快捷键设置。").foregroundStyle(.orange)
                 }
@@ -192,7 +192,7 @@ struct Preferences: View {
         }
         .formStyle(.grouped)
         .frame(width: 476, height: 520)
-        .alert("清除 Aster 中的所有网站数据和本机收藏？", isPresented: $confirmReset) {
+        .alert("清除 Riai 中的所有网站数据和本机收藏？", isPresented: $confirmReset) {
             Button("取消", role: .cancel) {}
             Button("清除", role: .destructive) { Task { await session.clearData() } }
         } message: {

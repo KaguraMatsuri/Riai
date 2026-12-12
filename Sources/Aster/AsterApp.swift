@@ -13,7 +13,7 @@ struct AsterApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("Aster", id: "main") {
+        Window("Riai", id: "main") {
             Workspace(session: session)
                 .onChange(of: hotKey, initial: true) { _, enabled in
                     shortcut.setEnabled(enabled) { present() }
@@ -65,12 +65,12 @@ struct AsterApp: App {
             }
         }
         Settings { Preferences(session: session, shortcut: shortcut) }
-        MenuBarExtra("Aster", systemImage: "asterisk", isInserted: $menuBar) {
-            Button("显示 Aster") { present() }
+        MenuBarExtra("Riai", systemImage: "asterisk", isInserted: $menuBar) {
+            Button("显示 Riai") { present() }
             Button("新对话") { present(); session.navigate(Site.home) }
             Divider()
             SettingsLink { Text("设置…") }
-            Button("退出 Aster") { NSApp.terminate(nil) }
+            Button("退出 Riai") { NSApp.terminate(nil) }
         }
     }
 
@@ -117,7 +117,7 @@ struct Workspace: View {
                     ContentUnavailableView {
                         Label("登录跳转被拦截", systemImage: "lock.trianglebadge.exclamationmark")
                     } description: {
-                        Text("Aster 未允许登录页自动跳转到 \(host)。可先回到 Grok 检查登录状态，或重新登录。")
+                        Text("Riai 未允许登录页自动跳转到 \(host)。可先回到 Grok 检查登录状态，或重新登录。")
                     } actions: {
                         Button("返回 Grok") { session.navigate(Site.home) }.buttonStyle(.borderedProminent)
                         Button("重新登录") { session.restartSignIn() }

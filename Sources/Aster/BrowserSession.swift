@@ -41,6 +41,13 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         guard canPresentSidebar, library.loaded.contains(row) else { return }
         adapter.activate(row)
     }
+
+    func manage(_ row: NavigationRow) {
+        guard canPresentSidebar, row.manageable, library.loaded.contains(row) else { return }
+        focus()
+        adapter.manage(row)
+    }
+
     var enhanced: Bool {
         didSet {
             defaults.set(enhanced, forKey: "useNativeNavigation")
@@ -76,6 +83,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.pageChrome,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let browser = WKWebView(frame: .zero, configuration: configuration)
         browser.allowsBackForwardNavigationGestures = true
         browser.allowsMagnification = true
@@ -93,6 +102,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         observations = [observe(\.url), observe(\.title), observe(\.canGoBack), observe(\.canGoForward), observe(\.isLoading)]
         if let destination { navigate(destination) }
     }
+
+    private static let pageChrome = #"""
+    if (location.origin === 'https://grok.com') {
+        const style = document.createElement('style');
+        style.textContent = 'header [data-testid="conversation-title"] { visibility: hidden !important; }';
+        document.head.append(style);
+    }
+    """#
 
     func shutDown() {
         settle?.cancel()

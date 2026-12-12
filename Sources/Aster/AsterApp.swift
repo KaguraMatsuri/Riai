@@ -92,6 +92,7 @@ struct AsterApp: App {
 
 struct Workspace: View {
     let session: BrowserSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var query = ""
     @FocusState private var filtering: Bool
 
@@ -152,8 +153,15 @@ struct Workspace: View {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 7) {
                         if session.loading { ProgressView().controlSize(.small) }
-                        Text(session.title).font(.headline).lineLimit(1).truncationMode(.tail)
-                    }.frame(maxWidth: 340)
+                        Text(session.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .frame(maxWidth: 360)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .help(session.title)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("新对话", systemImage: "square.and.pencil") { session.navigate(Site.home) }
@@ -171,6 +179,7 @@ struct Workspace: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: session.showsSidebar)
         .navigationTitle("")
         .frame(minWidth: 810, minHeight: 525)
         .background { TitleBarDoubleClick() }

@@ -79,12 +79,26 @@ struct Sidebar: View {
                 .foregroundStyle(.secondary).padding(.top, 9).contentShape(Rectangle())
             }.buttonStyle(.plain)
         } else {
-            entry(row.title, symbol(for: row), isCurrent: selected) { session.activate(row) }
-                .help(row.title)
-                .contextMenu {
-                    Button("打开") { session.activate(row) }
+            HStack(spacing: 4) {
+                entry(row.title, symbol(for: row), isCurrent: selected) { session.activate(row) }
+                    .help(row.title)
+                if row.manageable {
+                    Button("管理条目", systemImage: "ellipsis") { session.manage(row) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help(row.kind == .project ? "管理项目" : "管理对话")
+                }
+            }
+            .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(selected ? Color.indigo.opacity(0.14) : .clear))
+            .contextMenu {
+                Button("打开") { session.activate(row) }
+                if row.manageable {
+                    Button("管理…") { session.manage(row) }
+                } else if row.kind == .chat || row.kind == .project {
                     Button("在网页侧栏中管理") { session.showWebsite() }
                 }
+            }
         }
     }
 

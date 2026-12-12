@@ -97,13 +97,32 @@ struct BrowserTests {
                 <div data-reorder-item>
                     <button aria-expanded="true" aria-controls="group" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                       onclick="this.removeAttribute('aria-controls');this.setAttribute('aria-expanded','false')">Projects</button>
-                    <button data-project-row>Design</button>
                     <button data-icon-button>Ignore menu</button>
-                    <button id="entry" onclick="document.title='Opened'">Today</button>
                 </div>
+                <div data-reorder-item><button data-project-row>Design</button></div>
+                <div data-reorder-item><div><div>
+                    <button id="entry" draggable="true" onclick="document.title='Opened'">Today</button>
+                    <button data-icon-button aria-haspopup="menu" onclick="
+                        document.getElementById('manage-menu').hidden = false;
+                        document.title = 'Manage opened';
+                    "><svg width="12" height="12"><use href="#fixture-ellipsis"></use></svg></button>
+                </div></div></div>
                 <button data-account-trigger>Private account name</button>
             </aside></div>
-            <section><div role="main"><textarea>draft</textarea><button>Not a row</button></div></section>
+            <section>
+                <header><div data-testid="conversation-title">Fixture title</div><button>Other control</button></header>
+                <div role="main"><textarea>draft</textarea><button>Not a row</button></div>
+                <div role="menu" id="manage-menu" hidden>
+                    <button role="menuitem" onclick="
+                        const row = document.getElementById('entry').parentElement;
+                        const field = document.createElement('input');
+                        field.type = 'text';
+                        field.setAttribute('aria-label', 'Conversation title');
+                        row.replaceWith(field);
+                        this.parentElement.hidden = true;
+                    ">Rename</button>
+                </div>
+            </section>
             <span><button id="sidebar-toggle" aria-controls="app-sidebar" aria-expanded="true" onclick="
                 const panel = document.querySelector('#app-sidebar');
                 panel.hidden = !panel.hidden;
@@ -125,10 +144,34 @@ struct BrowserTests {
         """
         let native = try await view.evaluateJavaScript(geometry)
         #expect(native as? String == "hidden,0,0")
+        let header = try await view.evaluateJavaScript("""
+            [...document.querySelector('header').children].map(e => getComputedStyle(e).visibility).join(',')
+            """)
+        #expect(header as? String == "hidden,visible")
         session.activate(try #require(session.library.loaded.first(where: { $0.kind == .group })))
         try await waitFor("group button") { session.library.loaded.first(where: { $0.kind == .group })?.expanded == false }
         session.activate(try #require(session.library.loaded.first(where: { $0.kind == .chat })))
         try await waitFor("chat button") { session.title == "Opened" }
+        let chat = try #require(session.library.loaded.first(where: { $0.kind == .chat }))
+        #expect(chat.manageable)
+        session.manage(chat)
+        try await waitFor("management menu") { session.title == "Manage opened" }
+        _ = try await view.evaluateJavaScript("document.querySelector('[role=menuitem]').click();void 0")
+        for _ in 0..<15 {
+            if (try await view.evaluateJavaScript("!!document.querySelector('input[data-aster-rename]')")) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let editor = try await view.evaluateJavaScript("""
+            (()=>{
+                const field = document.querySelector('input[data-aster-rename]');
+                if (!field) return false;
+                const rect = field.getBoundingClientRect();
+                return getComputedStyle(field).visibility === 'visible' &&
+                       document.elementFromPoint(rect.x + 10, rect.y + 10) === field;
+            })()
+            """)
+        #expect(editor as? Bool == true)
+        _ = try await view.evaluateJavaScript("document.querySelector('input[data-aster-rename]').remove();void 0")
         session.toggleSidebar()
         #expect(!session.showsSidebar)
         let collapsed = try await view.evaluateJavaScript(geometry)

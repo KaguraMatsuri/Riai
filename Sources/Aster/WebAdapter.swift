@@ -8,6 +8,7 @@ struct NavigationRow: Identifiable, Equatable {
     let selected: Bool
     let expanded: Bool?
     let url: URL?
+    let manageable: Bool
 }
 
 @MainActor
@@ -33,10 +34,19 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     }
 
     func activate(_ row: NavigationRow) {
+        invoke(row, management: false)
+    }
+
+    func manage(_ row: NavigationRow) {
+        invoke(row, management: true)
+    }
+
+    private func invoke(_ row: NavigationRow, management: Bool) {
         guard let key = ticket, let browser, let url = browser.url, Site.canEnhance(url) else { return }
-        browser.callAsyncJavaScript("return globalThis.asterNavigation?.activate(key, id, title) === true",
-            arguments: ["key": key, "id": row.id, "title": row.title], in: nil, in: Self.world) { [weak self] result in
-            guard self?.ticket == key else { return }
+        browser.callAsyncJavaScript("return globalThis.asterNavigation?.activate(key, id, title, management) === true",
+            arguments: ["key": key, "id": row.id, "title": row.title, "management": management],
+            in: nil, in: Self.world) { [weak self] result in
+            guard !management, self?.ticket == key else { return }
             if (try? result.get() as? Bool) != true { self?.stop() }
         }
     }
@@ -91,7 +101,8 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
                 url = link.url
             }
             result.append(NavigationRow(id: id, kind: kind, title: title,
-                selected: row["selected"] as? Bool == true, expanded: row["expanded"] as? Bool, url: url))
+                selected: row["selected"] as? Bool == true, expanded: row["expanded"] as? Bool, url: url,
+                manageable: (kind == .chat || kind == .project) && row["manageable"] as? Bool == true))
         }
         return result
     }
@@ -127,6 +138,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     const ids = new WeakMap();
     let controls = new Map(), counter = 0, last, root, panel, main, style, observer, parentObserver;
     let disposed = false, timer, skipAutoExpand = false;
+    let managedRow, priorInputs, renameField;
     const send = rows => {
         const next = JSON.stringify(rows);
         if (last === next) return;
@@ -138,6 +150,51 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         if (e.matches('[aria-keyshortcuts="Meta+J"]')) return "新建聊天";
         return (e.innerText?.trim().split("\n")[0] || e.textContent || e.getAttribute("aria-label") || "").trim().slice(0,150);
     };
+    function managementButton(row, kind) {
+        const group = row.closest('[data-reorder-item]');
+        if (!group || (kind !== 'chat' && kind !== 'project')) return;
+        const icon = 'button[data-icon-button][aria-haspopup="menu"]:has(use[href$="-ellipsis"])';
+        const primary = kind === 'chat' ? 'button[draggable]' : 'button[data-project-row]';
+        for (let scope = row.parentElement; scope && group.contains(scope); scope = scope.parentElement) {
+            const rows = scope.querySelectorAll(primary);
+            if (rows.length !== 1 || rows[0] !== row) return;
+            const menus = scope.querySelectorAll(icon);
+            if (menus.length === 1 && !menus[0].matches(':disabled,[aria-disabled=true]')) {
+                return {button: menus[0], scope};
+            }
+        }
+    }
+    function clearRenameField() {
+        if (!renameField) return;
+        renameField.removeAttribute('data-aster-rename');
+        if (renameField.hasAttribute('data-aster-rename-popover')) {
+            renameField.removeAttribute('popover');
+            renameField.removeAttribute('data-aster-rename-popover');
+        }
+        renameField = undefined;
+    }
+    function updateRenameField() {
+        if (!priorInputs) return;
+        const inputs = [...panel.querySelectorAll('input[type=text]:not(:disabled)[aria-label]')]
+            .filter(input => !priorInputs.has(input));
+        const field = inputs.find(input => managedRow?.contains(input)) ?? (inputs.length === 1 ? inputs[0] : undefined);
+        if (field === renameField) return;
+        clearRenameField();
+        if (!field) {
+            managedRow = priorInputs = undefined;
+            return;
+        }
+        renameField = field;
+        field.setAttribute('data-aster-rename', '');
+        // Keep the in-place editor usable above the clipped navigation column.
+        if (!field.hasAttribute('popover') && typeof field.showPopover === 'function') {
+            field.setAttribute('popover', 'manual');
+            field.setAttribute('data-aster-rename-popover', '');
+            field.showPopover();
+        }
+        field.focus({preventScroll:true});
+        field.select();
+    }
     function snapshot() {
         const items = [], next = new Map();
         const exact = panel.id === "app-sidebar";
@@ -156,7 +213,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
                 else if (e.hasAttribute('data-project-row')) kind = 'project';
                 else if (e.hasAttribute('aria-expanded') && (e.hasAttribute('aria-controls') ||
                          (e.hasAttribute('aria-keyshortcuts') && e.closest('[data-reorder-item]')))) kind = 'group';
-                else if (e.closest('[data-reorder-item]')) kind = 'chat';
+                else if (e.matches('button[draggable]') && e.closest('[data-reorder-item]')) kind = 'chat';
                 else kind = 'tool';
             }
             const title = label(e);
@@ -166,18 +223,30 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
             const selected = e.matches('[aria-current=page],[aria-current=true],[aria-selected=true],[data-active=true],[data-selected=true]') ||
                 (path && path === location.pathname) || false;
             const expanded = e.hasAttribute('aria-expanded') ? e.getAttribute('aria-expanded') === 'true' : undefined;
-            items.push({id,kind,title,selected,...(path ? {path} : {}),...(expanded === undefined ? {} : {expanded})});
-            next.set(id,e);
+            const manageable = !!managementButton(e, kind);
+            items.push({id,kind,title,selected,manageable,...(path ? {path} : {}),...(expanded === undefined ? {} : {expanded})});
+            next.set(id,{element:e,kind});
         }
         controls = next;
         return items;
     }
-    function activate(key,id,title) {
-        const e = controls.get(id);
+    function activate(key,id,title,management) {
+        const control = controls.get(id);
+        const e = control?.element;
         if (disposed || key !== ticket || !e?.isConnected || !panel?.contains(e) ||
             e.matches('[aria-disabled=true],:disabled,[data-icon-button]') || label(e) !== title) return false;
         if (e.tagName === 'A' && (e.origin !== location.origin || !/^\/(c|chat|project|projects)\//.test(e.pathname))) return false;
-        e.click();
+        if (management) {
+            const menu = managementButton(e, control.kind);
+            if (!menu) return false;
+            // Grok replaces the row's controls when it enters inline edit mode.
+            managedRow = menu.scope.parentElement;
+            priorInputs = new Set(panel.querySelectorAll('input[type=text]'));
+            menu.button.scrollIntoView({block:'nearest',inline:'nearest'});
+            menu.button.click();
+        } else {
+            e.click();
+        }
         schedule();
         return true;
     }
@@ -186,6 +255,8 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         parentObserver?.disconnect();
         style?.remove();
         root?.removeAttribute('data-aster-navigation');
+        clearRenameField();
+        managedRow = priorInputs = undefined;
         controls.clear();
         root = panel = main = style = null;
     }
@@ -255,6 +326,12 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         style.textContent = selector + '{ position:absolute!important; top:0!important; left:0!important; width:'+width+
             'px!important; height:100%!important; visibility:hidden!important; pointer-events:none!important; }' +
             selector + ' * {visibility:hidden!important;pointer-events:none!important;}' +
+            selector + ' input[data-aster-rename] {visibility:visible!important;pointer-events:auto!important;' +
+            'position:fixed!important;top:64px!important;left:16px!important;z-index:1000!important;' +
+            'right:auto!important;bottom:auto!important;margin:0!important;box-sizing:border-box!important;' +
+            'width:min(340px,calc(100vw - 32px))!important;height:36px!important;padding:0 10px!important;' +
+            'background:Canvas!important;color:CanvasText!important;border:1px solid GrayText!important;' +
+            'border-radius:8px!important;box-shadow:0 4px 16px #0003!important;}' +
             (target ? 'button[aria-controls="app-sidebar"],button[aria-expanded]:has(use[href*="layout-sidebar-left"]){display:none!important;}' : '');
         document.head.append(style);
         const after = main.getBoundingClientRect();
@@ -281,6 +358,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
             panel.matches('[inert],[aria-hidden=true]')) {
             detach(); send([]); schedule(); return;
         }
+        updateRenameField();
         const items = snapshot();
         if (!items.length) { detach(); send([]); return; }
         send(items);

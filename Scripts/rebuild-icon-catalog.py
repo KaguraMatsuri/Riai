@@ -2,6 +2,7 @@
 """Replace the bitmap renditions in the MT-Aigis icon catalog with Riai artwork."""
 
 import argparse
+import base64
 import json
 import plistlib
 import shutil
@@ -48,9 +49,36 @@ def replace_artwork(catalog, character):
             previews.append((width, catalog / filename))
         elif kind in ("image", "link", "raw-payload"):
             raise ValueError(f"Unexpected bitmap rendition: {name}")
+        if name in ("IconGroup", "Icon.iconstack"):
+            remove_foreground_glass(rendition)
     if (foreground_count, atlas_count, len(previews)) != (1, 1, 7):
         raise ValueError("The input does not match the MT-Aigis icon catalog layout")
+    (catalog / "manifest.json").write_text(json.dumps(manifest))
     return previews
+
+
+def remove_foreground_glass(rendition):
+    # The template stores effect data per layer, with an 8-byte header.
+    # The stack has the canvas gradient first, then the portrait group.
+    effects = rendition["extra_tlvs"]
+    lighting = bytearray(base64.b64decode(effects["0x3fc"], validate=True))
+    material = bytearray(base64.b64decode(effects["0x3fd"], validate=True))
+    is_stack = rendition["name"] == "Icon.iconstack"
+    count = 2 if is_stack else 1
+    if (len(lighting) != 8 + 13 * count or len(material) != 8 + 20 * count
+            or struct.unpack_from("<I", lighting)[0] != count
+            or struct.unpack_from("<I", material)[0] != count):
+        raise ValueError("Unexpected layer effect layout in the icon template")
+
+    # Clear lighting on the portrait and its group. In the material record,
+    # clear specular and translucency while preserving the shadow underneath.
+    start = 8 + 13 * (count - 1)
+    lighting[start:start + 13] = bytes(13)
+    if is_stack:
+        group_material = 8 + 20
+        material[group_material:group_material + 8] = bytes(8)
+    effects["0x3fc"] = base64.b64encode(lighting).decode("ascii")
+    effects["0x3fd"] = base64.b64encode(material).decode("ascii")
 
 
 def render_previews(scar, catalog, work):
@@ -111,6 +139,14 @@ def main():
         appearances = {row.get("Appearance") for row in info if row.get("AssetType") == "IconImageStack"}
         if appearances != {"NSAppearanceNameAqua", "NSAppearanceNameDarkAqua", "ISAppearanceTintable"}:
             raise ValueError("The compiled catalog is missing the expected icon appearances")
+        for row in info:
+            for layer in row.get("Layers", []):
+                if layer.get("Name") in {"Icon/Group", "Icon_Assets/foreground-1024"} and any(
+                    layer.get(effect) for effect in (
+                        "LayerHasLightingEffects", "LayerHasSpecular", "LayerTranslucency",
+                    )
+                ):
+                    raise ValueError("The portrait still has a foreground glass effect")
         shutil.copyfile(output, args.output)
 
 

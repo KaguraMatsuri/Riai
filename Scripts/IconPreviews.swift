@@ -22,11 +22,25 @@ func render(_ pixels: Int) throws -> NSBitmapImageRep {
     return rep
 }
 
+func hasArtwork(_ image: NSBitmapImageRep, size: Int) -> Bool {
+    // A single pixel can be translucent even after the icon is rendered. Look
+    // for opaque portions of the portrait on several points inside the tile.
+    let step = size / 8
+    for y in stride(from: step * 2, through: step * 6, by: step) {
+        for x in stride(from: step * 2, through: step * 6, by: step) {
+            if let color = image.colorAt(x: x, y: y), color.alphaComponent >= 0.98 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 for size in [32, 64, 128, 256, 512, 1024] {
     // A cold icon cache can supply just the shadow on the first draw.
     let deadline = Date().addingTimeInterval(5)
     var image = try render(size)
-    while (image.colorAt(x: size / 2, y: size / 2)?.alphaComponent ?? 0) < 0.99 {
+    while !hasArtwork(image, size: size) {
         guard Date() < deadline else { fatalError("Missing icon artwork at \(size)px") }
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         image = try render(size)

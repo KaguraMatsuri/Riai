@@ -1,0 +1,2 @@
+NSMicrophoneUsageDescription = "Erlaubt grok.com den Zugriff auf dein Mikrofon, wenn du einen Sprachchat startest.";
+NSCameraUsageDescription = "Erlaubt grok.com den Zugriff auf Video, wenn du deine Kamera einschaltest.";

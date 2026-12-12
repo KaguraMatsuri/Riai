@@ -3,7 +3,21 @@ import WebKit
 
 @MainActor @Observable
 final class FileTransfers: NSObject, WKDownloadDelegate {
-    var message: String?
+    enum Message {
+        case saved(String)
+        case saveFailed(String)
+        case downloadFailed(String)
+
+        func text(in language: AppLanguage) -> String {
+            switch self {
+            case .saved(let filename): return language.text(.savedFile, inserting: filename)
+            case .saveFailed(let detail): return language.text(.saveFailed, inserting: detail)
+            case .downloadFailed(let detail): return language.text(.downloadFailed, inserting: detail)
+            }
+        }
+    }
+
+    var message: Message?
     private(set) var active = 0
     private(set) var lastSaved: URL?
     @ObservationIgnored private var pending: [ObjectIdentifier: (staged: URL, output: URL)] = [:]
@@ -34,11 +48,11 @@ final class FileTransfers: NSObject, WKDownloadDelegate {
                 try manager.moveItem(at: pair.staged, to: pair.output)
             }
             lastSaved = pair.output
-            message = "已保存 \(pair.output.lastPathComponent)"
+            message = .saved(pair.output.lastPathComponent)
         } catch {
             try? manager.removeItem(at: pair.staged)
             lastSaved = nil
-            message = "保存失败 · \(error.localizedDescription)"
+            message = .saveFailed(error.localizedDescription)
         }
     }
 
@@ -47,6 +61,6 @@ final class FileTransfers: NSObject, WKDownloadDelegate {
         active = pending.count
         try? FileManager.default.removeItem(at: pair.staged)
         lastSaved = nil
-        message = "下载失败 · \(error.localizedDescription)"
+        message = .downloadFailed(error.localizedDescription)
     }
 }

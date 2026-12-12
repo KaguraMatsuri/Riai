@@ -28,6 +28,9 @@ else
 fi
 install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
+for localization in Sources/Aster/Resources/*.lproj; do
+    ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
+done
 icon_source="Packaging/$app_name.icon"
 swift Scripts/Icon.swift "$icon_source/Assets/Character.png" "$stage/$app_name.iconset"
 iconutil -c icns "$stage/$app_name.iconset" -o "$app/Contents/Resources/$app_name.icns"

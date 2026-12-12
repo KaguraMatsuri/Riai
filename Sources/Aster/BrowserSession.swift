@@ -8,15 +8,37 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     let library: Library
     let defaults: UserDefaults
     let files = FileTransfers()
+    var languageSelection: AppLanguage {
+        didSet {
+            defaults.set(languageSelection.rawValue, forKey: "appLanguage")
+            refreshAutomaticLanguage()
+        }
+    }
+    private var automaticLanguage: AppLanguage
+    var language: AppLanguage { languageSelection == .automatic ? automaticLanguage : languageSelection }
+
     private(set) var view: WKWebView?
     private(set) var current: SidebarLink?
     private(set) var url: URL?
-    private(set) var title = "Grok"
+    private var pageTitle = "Grok"
+    private var showsSignInTitle = false
+    var title: String { showsSignInTitle ? language.text(.signIn) : pageTitle }
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var loading = false
     private(set) var clearing = false
-    private(set) var failure: String?
+    private enum PageFailure {
+        case navigation(String)
+        case processExited
+    }
+    private var pageFailure: PageFailure?
+    var failure: String? {
+        switch pageFailure {
+        case .navigation(let detail): return detail
+        case .processExited: return language.text(.pageProcessExited)
+        case nil: return nil
+        }
+    }
     private(set) var blockedLoginHost: String?
     var canToggleSidebar: Bool {
         !clearing && !loading && failure == nil && blockedLoginHost == nil && url.map(Site.destination) == .web
@@ -60,9 +82,23 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         self.dataStore = dataStore
         self.defaults = defaults
         self.library = Library(defaults: defaults)
+        self.languageSelection = defaults.string(forKey: "appLanguage").flatMap(AppLanguage.init(rawValue:)) ?? .automatic
+        self.automaticLanguage = Self.detectLanguage(defaults)
         self.usesGlassStyle = (defaults.object(forKey: "styleSidebar") as? Bool) ??
             (defaults.object(forKey: "useNativeNavigation") as? Bool) ?? true
         super.init()
+    }
+
+    private static func detectLanguage(_ defaults: UserDefaults) -> AppLanguage {
+        AppLanguage.detect(from: defaults.stringArray(forKey: "AppleLanguages") ?? Locale.preferredLanguages)
+    }
+
+    func refreshAutomaticLanguage() {
+        if languageSelection == .automatic {
+            let detected = Self.detectLanguage(defaults)
+            if detected != automaticLanguage { automaticLanguage = detected }
+        }
+        popup?.title = language.text(.continueSignIn)
     }
 
     func start(at destination: URL? = Site.home) {
@@ -153,11 +189,12 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         lastCommitted = nil
         current = nil
         url = nil
-        title = "Grok"
+        pageTitle = "Grok"
+        showsSignInTitle = false
         canGoBack = false
         canGoForward = false
         loading = false
-        failure = nil
+        pageFailure = nil
     }
 
     func clearData() async {
@@ -174,7 +211,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         guard Site.destination(target) == .web, let view else { return }
         blockedLoginHost = nil
         if current?.url == target, failure == nil, !view.isLoading { focus(); return }
-        failure = nil
+        pageFailure = nil
         if let item = Site.item(target), let entry = (view.backForwardList.backList.reversed() + view.backForwardList.forwardList)
             .first(where: { $0.url == item.url }) {
             view.go(to: entry)
@@ -185,7 +222,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func retry() {
         if blockedLoginHost != nil { restartSignIn(); return }
-        failure = nil
+        pageFailure = nil
         if let view, view.url != nil, view.reload() != nil { return }
         navigate(lastCommitted ?? Site.home)
     }
@@ -194,7 +231,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         // Start a fresh flow instead of replaying a single-use authorization response.
         closePopup()
         blockedLoginHost = nil
-        failure = nil
+        pageFailure = nil
         view?.load(URLRequest(url: Site.signIn))
     }
 
@@ -216,7 +253,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         if url != view.url { current = nil }
         url = view.url
         guard let url, Site.destination(url) == .web else {
-            title = "登录"
+            showsSignInTitle = true
             if let url, Site.destination(url) == .account { library.clearRecent() }
             return
         }
@@ -228,7 +265,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             guard !Task.isCancelled, let self, let view = self.view, !view.isLoading,
                   view.url == url, self.committed, self.failure == nil else { return }
             let name = Site.title(view.title)
-            self.title = name.isEmpty ? "Grok" : name
+            self.showsSignInTitle = false
+            self.pageTitle = name.isEmpty ? "Grok" : name
             self.current = SidebarLink(url, name)
             if let current = self.current { self.library.visit(current) }
             self.lastCommitted = url
@@ -241,7 +279,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         finishInterval()
         pageInterval = Self.trace.beginInterval("Page navigation")
         committed = false
-        failure = nil
+        pageFailure = nil
         settle?.cancel()
     }
 
@@ -283,7 +321,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             }
             return
         }
-        failure = error.localizedDescription
+        pageFailure = .navigation(error.localizedDescription)
         loading = false
     }
 
@@ -298,7 +336,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === view else { closePopup(); return }
         finishInterval()
-        failure = "网页进程已退出。重新载入可能会丢失尚未发送的内容。"
+        pageFailure = .processExited
         loading = false
     }
 
@@ -367,7 +405,7 @@ extension BrowserSession: WKUIDelegate {
         let dialog = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 700),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         dialog.isReleasedWhenClosed = false
-        dialog.title = "继续登录"
+        dialog.title = language.text(.continueSignIn)
         dialog.contentView = child
         dialog.center()
         popup = dialog
@@ -417,8 +455,8 @@ extension BrowserSession: WKUIDelegate {
         let alert = NSAlert()
         alert.messageText = frame.securityOrigin.host
         alert.informativeText = message
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: language.text(.ok))
+        alert.addButton(withTitle: language.text(.cancel))
         return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
     }
 
@@ -428,6 +466,7 @@ extension BrowserSession: WKUIDelegate {
         let alert = NSAlert()
         alert.messageText = frame.securityOrigin.host
         alert.informativeText = message
+        alert.addButton(withTitle: language.text(.ok))
         await alert.beginSheetModal(for: window)
     }
 
@@ -441,8 +480,8 @@ extension BrowserSession: WKUIDelegate {
         field.stringValue = defaultText ?? ""
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: language.text(.ok))
+        alert.addButton(withTitle: language.text(.cancel))
         return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn ? field.stringValue : nil
     }
 }

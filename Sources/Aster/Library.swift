@@ -62,14 +62,27 @@ struct SidebarLink: Identifiable, Equatable, Codable, Sendable {
     let url: URL
     let title: String
     let kind: Kind
+    private let usesPlaceholder: Bool?
     var id: URL { url }
+    var isUntitled: Bool { usesPlaceholder ?? (title == Self.untitled(kind)) }
+    // Favorite records from earlier versions store these placeholders as titles.
+    private static func untitled(_ kind: Kind) -> String {
+        kind == .chat ? "未命名对话" : "未命名项目"
+    }
+
+    func displayTitle(in language: AppLanguage) -> String {
+        guard isUntitled else { return title }
+        return language.text(kind == .chat ? .untitledChat : .untitledProject)
+    }
 
     init?(_ url: URL?, _ title: String?) {
         guard let url, let item = Site.item(url) else { return nil }
         self.url = item.url
         kind = item.kind
         let name = Site.title(title)
-        self.title = name.isEmpty || name == "Grok" ? (item.kind == .chat ? "未命名对话" : "未命名项目") : name
+        let isUntitled = name.isEmpty || name == "Grok"
+        self.title = isUntitled ? Self.untitled(kind) : name
+        self.usesPlaceholder = isUntitled
     }
 }
 
@@ -83,7 +96,7 @@ final class Library {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key), let saved = try? JSONDecoder().decode([SidebarLink].self, from: data) {
-            favorites = saved.compactMap { SidebarLink($0.url, $0.title) }
+            favorites = saved.compactMap { SidebarLink($0.url, $0.isUntitled ? nil : $0.title) }
         }
     }
 

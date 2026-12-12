@@ -1,0 +1,2 @@
+NSMicrophoneUsageDescription = "音声会話を開始するときに、grok.com にマイクの使用を許可します。";
+NSCameraUsageDescription = "カメラをオンにするときに、grok.com にビデオへのアクセスを許可します。";

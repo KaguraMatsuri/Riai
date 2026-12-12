@@ -1,0 +1,2 @@
+NSMicrophoneUsageDescription = "開始語音對話時，允許 grok.com 使用麥克風。";
+NSCameraUsageDescription = "開啟相機時，允許 grok.com 存取視訊。";

@@ -13,6 +13,7 @@ struct AsterApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
+        let language = session.language
         Window("Riai", id: "main") {
             Workspace(session: session)
                 .onChange(of: hotKey, initial: true) { _, enabled in
@@ -23,48 +24,48 @@ struct AsterApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("新对话") { present(); session.navigate(Site.home) }
+                Button(language.text(.newChat)) { present(); session.navigate(Site.home) }
                     .keyboardShortcut("n")
             }
-            CommandMenu("浏览") {
-                Button("搜索 Grok") {
+            CommandMenu(language.text(.browse)) {
+                Button(language.text(.searchGrok)) {
                     present()
                     session.searchSidebar()
                 }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(!session.canToggleSidebar)
                 Divider()
-                Button("后退") { session.view?.goBack() }.keyboardShortcut("[").disabled(!session.canGoBack)
-                Button("前进") { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
-                Button("重新载入") { session.retry() }.keyboardShortcut("r")
+                Button(language.text(.back)) { session.view?.goBack() }.keyboardShortcut("[").disabled(!session.canGoBack)
+                Button(language.text(.forward)) { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
+                Button(language.text(.reload)) { session.retry() }.keyboardShortcut("r")
                 Divider()
-                Button("显示或隐藏侧栏", action: session.toggleSidebar)
+                Button(language.text(.toggleSidebar), action: session.toggleSidebar)
                     .keyboardShortcut("s", modifiers: [.command, .control])
                     .disabled(!session.canToggleSidebar)
-                Toggle("使用 Riai 的玻璃样式", isOn: Binding(
+                Toggle(language.text(.useGlass), isOn: Binding(
                     get: { session.usesGlassStyle }, set: { session.usesGlassStyle = $0 }
                 ))
-                Button("在浏览器中打开") { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
+                Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Divider()
-                Button("放大") { zoom(by: 0.1) }.keyboardShortcut("=")
-                Button("缩小") { zoom(by: -0.1) }.keyboardShortcut("-")
-                Button("实际大小") { session.view?.pageZoom = 1 }.keyboardShortcut("0")
+                Button(language.text(.zoomIn)) { zoom(by: 0.1) }.keyboardShortcut("=")
+                Button(language.text(.zoomOut)) { zoom(by: -0.1) }.keyboardShortcut("-")
+                Button(language.text(.actualSize)) { session.view?.pageZoom = 1 }.keyboardShortcut("0")
             }
-            CommandMenu("本机收藏") {
+            CommandMenu(language.text(.localFavorites)) {
                 if session.library.favorites.isEmpty {
-                    Button("暂无收藏") {}.disabled(true)
+                    Button(language.text(.noFavorites)) {}.disabled(true)
                 }
                 ForEach(session.library.favorites) { link in
-                    Button(link.title) { present(); session.navigate(link.url) }
+                    Button(link.displayTitle(in: language)) { present(); session.navigate(link.url) }
                 }
             }
         }
         Settings { Preferences(session: session, shortcut: shortcut) }
         MenuBarExtra("Riai", systemImage: "asterisk", isInserted: $menuBar) {
-            Button("显示 Riai") { present() }
-            Button("新对话") { present(); session.navigate(Site.home) }
+            Button(language.text(.showApp)) { present() }
+            Button(language.text(.newChat)) { present(); session.navigate(Site.home) }
             Divider()
-            SettingsLink { Text("设置…") }
-            Button("退出 Riai") { NSApp.terminate(nil) }
+            SettingsLink { Text(language.text(.settings)) }
+            Button(language.text(.quit)) { NSApp.terminate(nil) }
         }
     }
 
@@ -89,49 +90,50 @@ struct Workspace: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let language = session.language
         ZStack {
             Color(nsColor: .textBackgroundColor)
             if let view = session.view {
                 BrowserSurface(view: view).id(ObjectIdentifier(view))
             }
             if session.view == nil {
-                ProgressView(session.clearing ? "正在清除网站数据…" : "正在打开…")
+                ProgressView(language.text(session.clearing ? .clearingSiteData : .opening))
             }
             if let host = session.blockedLoginHost {
                 ContentUnavailableView {
-                    Label("登录跳转被拦截", systemImage: "lock.trianglebadge.exclamationmark")
+                    Label(language.text(.signInBlocked), systemImage: "lock.trianglebadge.exclamationmark")
                 } description: {
-                    Text("Riai 未允许登录页自动跳转到 \(host)。可先回到 Grok 检查登录状态，或重新登录。")
+                    Text(language.text(.signInBlockedDetail, inserting: host))
                 } actions: {
-                    Button("返回 Grok") { session.navigate(Site.home) }.buttonStyle(.borderedProminent)
-                    Button("重新登录") { session.restartSignIn() }
+                    Button(language.text(.returnToGrok)) { session.navigate(Site.home) }.buttonStyle(.borderedProminent)
+                    Button(language.text(.signInAgain)) { session.restartSignIn() }
                 }
                 .background(.regularMaterial)
             } else if let error = session.failure {
                 ContentUnavailableView {
-                    Label("无法打开网页", systemImage: "network.slash")
+                    Label(language.text(.pageUnavailable), systemImage: "network.slash")
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("重新载入") { session.retry() }.buttonStyle(.borderedProminent)
-                    Button("在浏览器中打开") { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
+                    Button(language.text(.reload)) { session.retry() }.buttonStyle(.borderedProminent)
+                    Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
                 }
                 .background(.regularMaterial)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            TransferStatus(files: session.files)
+            TransferStatus(files: session.files, language: language)
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button("显示或隐藏侧栏", systemImage: "sidebar.left", action: session.toggleSidebar)
-                    .help("显示或隐藏侧栏  ⌃⌘S")
+                Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
+                    .help(language.text(.toggleSidebar) + "  ⌃⌘S")
                     .disabled(!session.canToggleSidebar)
             }
             ToolbarItemGroup(placement: .navigation) {
-                Button("后退", systemImage: "chevron.left") { session.view?.goBack() }
+                Button(language.text(.back), systemImage: "chevron.left") { session.view?.goBack() }
                     .disabled(!session.canGoBack)
-                Button("前进", systemImage: "chevron.right") { session.view?.goForward() }
+                Button(language.text(.forward), systemImage: "chevron.right") { session.view?.goForward() }
                     .disabled(!session.canGoForward)
             }
             ToolbarItem(placement: .principal) {
@@ -148,17 +150,17 @@ struct Workspace: View {
                 .help(session.title)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button("新对话", systemImage: "square.and.pencil") { session.navigate(Site.home) }
-                    .help("新对话  ⌘N")
+                Button(language.text(.newChat), systemImage: "square.and.pencil") { session.navigate(Site.home) }
+                    .help(language.text(.newChat) + "  ⌘N")
                 let saved = session.library.favorites.contains { $0.id == session.current?.id }
-                Button(saved ? "移除收藏" : "收藏到本机", systemImage: saved ? "star.fill" : "star") {
+                Button(language.text(saved ? .removeFavorite : .addFavorite), systemImage: saved ? "star.fill" : "star") {
                     if let link = session.current { session.library.toggle(link) }
                 }.disabled(session.current == nil).keyboardShortcut("d")
                 if let url = session.shareableURL {
-                    ShareLink(item: url) { Label("分享网址", systemImage: "square.and.arrow.up") }
-                        .help("分享当前网址，不会创建公开分享链接")
+                    ShareLink(item: url) { Label(language.text(.shareAddress), systemImage: "square.and.arrow.up") }
+                        .help(language.text(.shareHelp))
                 }
-                Button("重新载入", systemImage: "arrow.clockwise") { session.retry() }
+                Button(language.text(.reload), systemImage: "arrow.clockwise") { session.retry() }
             }
         }
         .navigationTitle("")
@@ -172,6 +174,12 @@ struct Workspace: View {
         .onChange(of: colorScheme, initial: true) { _, _ in
             setStandardDockIcon()
             session.refreshWebsiteAccent()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
+            session.refreshAutomaticLanguage()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            session.refreshAutomaticLanguage()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
             session.refreshWebsiteAccent()
@@ -198,20 +206,21 @@ private struct BrowserSurface: NSViewRepresentable {
 
 private struct TransferStatus: View {
     @Bindable var files: FileTransfers
+    let language: AppLanguage
     var body: some View {
         if files.active > 0 || files.message != nil {
             HStack {
                 if files.active > 0 {
                     ProgressView().controlSize(.small)
-                    Text("正在下载 \(files.active) 个文件")
+                    Text(language.text(.activeDownloads, inserting: files.active.formatted(.number.locale(language.locale))))
                 }
                 if let message = files.message {
-                    Text(message).lineLimit(1).truncationMode(.middle)
+                    Text(message.text(in: language)).lineLimit(1).truncationMode(.middle)
                     if let url = files.lastSaved {
-                        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        Button(language.text(.showInFinder)) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                     }
                     Spacer()
-                    Button("关闭", systemImage: "xmark") { files.message = nil }.labelStyle(.iconOnly).buttonStyle(.plain)
+                    Button(language.text(.close), systemImage: "xmark") { files.message = nil }.labelStyle(.iconOnly).buttonStyle(.plain)
                 }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
         }

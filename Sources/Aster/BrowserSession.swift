@@ -48,10 +48,18 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         adapter.activate(row)
     }
 
-    func manage(_ row: NavigationRow) {
+    func manage(_ row: NavigationRow, from anchor: NSView? = nil) {
         guard canPresentSidebar, row.manageable, library.loaded.contains(row) else { return }
         focus()
-        adapter.manage(row)
+        var viewportAnchor: ClosedRange<Double>?
+        if let view, let anchor, let window = view.window, anchor.window === window, view.bounds.height > 0 {
+            let rect = view.convert(anchor.convert(anchor.bounds, to: nil), from: nil)
+            let offset = view.isFlipped ? rect.minY - view.bounds.minY : view.bounds.maxY - rect.maxY
+            let top = max(0, offset) / view.bounds.height
+            let bottom = min(view.bounds.height, offset + rect.height) / view.bounds.height
+            if top < bottom { viewportAnchor = top...bottom }
+        }
+        adapter.manage(row, anchor: viewportAnchor)
     }
 
     var enhanced: Bool {

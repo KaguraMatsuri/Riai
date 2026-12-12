@@ -38,14 +38,15 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         invoke(row, management: false)
     }
 
-    func manage(_ row: NavigationRow) {
-        invoke(row, management: true)
+    func manage(_ row: NavigationRow, anchor: ClosedRange<Double>?) {
+        invoke(row, management: true, anchor: anchor)
     }
 
-    private func invoke(_ row: NavigationRow, management: Bool) {
+    private func invoke(_ row: NavigationRow, management: Bool, anchor: ClosedRange<Double>? = nil) {
         guard let key = ticket, let browser, let url = browser.url, Site.canEnhance(url) else { return }
-        browser.callAsyncJavaScript("return globalThis.asterNavigation?.activate(key, id, title, management) === true",
-            arguments: ["key": key, "id": row.id, "title": row.title, "management": management],
+        let coordinates = anchor.map { [$0.lowerBound, $0.upperBound] } ?? []
+        browser.callAsyncJavaScript("return globalThis.asterNavigation?.activate(key, id, title, management, anchor) === true",
+            arguments: ["key": key, "id": row.id, "title": row.title, "management": management, "anchor": coordinates],
             in: nil, in: Self.world) { [weak self] result in
             guard !management, self?.ticket == key else { return }
             if (try? result.get() as? Bool) != true { self?.stop() }
@@ -140,7 +141,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     let controls = new Map(), counter = 0, last, root, panel, main, style, observer, parentObserver;
     let disposed = false, timer, skipAutoExpand = false;
     let invalidSince;
-    let managedRow, priorInputs, renameField;
+    let managedRow, priorInputs, renameField, menuAnchor;
     const send = rows => {
         const next = JSON.stringify(rows);
         if (last === next) return;
@@ -232,7 +233,26 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         controls = next;
         return items;
     }
-    function activate(key,id,title,management) {
+    function clearMenuAnchor() {
+        if (!menuAnchor) return;
+        menuAnchor.removeAttribute('data-aster-menu-anchor');
+        menuAnchor.style.removeProperty('--aster-menu-y');
+        menuAnchor.style.removeProperty('--aster-menu-height');
+        menuAnchor = undefined;
+    }
+    function positionMenuAnchor(button, anchor) {
+        clearMenuAnchor();
+        if (anchor?.length !== 2) return;
+        const [top, bottom] = anchor;
+        if (!(top >= 0 && bottom <= 1 && top < bottom)) return;
+        // Anchor Grok's menu to the row in SwiftUI, measured in the web view's viewport.
+        // Its own menu positioning still handles vertical flipping and submenus.
+        menuAnchor = button;
+        button.style.setProperty('--aster-menu-y', `${top * 100}vh`);
+        button.style.setProperty('--aster-menu-height', `${(bottom - top) * 100}vh`);
+        button.setAttribute('data-aster-menu-anchor', '');
+    }
+    function activate(key,id,title,management,anchor) {
         if (disposed || key !== ticket) return false;
         if (hasOpenDialog()) return true;
         const control = controls.get(id);
@@ -249,7 +269,8 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
             // Grok replaces the row's controls when it enters inline edit mode.
             managedRow = menu.scope.parentElement;
             priorInputs = new Set(panel.querySelectorAll('input[type=text]'));
-            menu.button.scrollIntoView({block:'nearest',inline:'nearest'});
+            if (anchor?.length !== 2) menu.button.scrollIntoView({block:'nearest',inline:'nearest'});
+            positionMenuAnchor(menu.button, anchor);
             menu.button.click();
         } else {
             e.click();
@@ -263,6 +284,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         style?.remove();
         root?.removeAttribute('data-aster-navigation');
         clearRenameField();
+        clearMenuAnchor();
         managedRow = priorInputs = undefined;
         controls.clear();
         root = panel = main = style = null;
@@ -348,6 +370,9 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         style.textContent = selector + '{ position:absolute!important; top:0!important; left:0!important; width:'+width+
             'px!important; height:100%!important; visibility:hidden!important; pointer-events:none!important; }' +
             selector + ' * {visibility:hidden!important;pointer-events:none!important;}' +
+            selector + ' button[data-aster-menu-anchor] {position:fixed!important;top:var(--aster-menu-y)!important;' +
+            'left:8px!important;right:auto!important;bottom:auto!important;height:var(--aster-menu-height)!important;' +
+            'min-height:0!important;margin:0!important;transform:none!important;}' +
             selector + ' input[data-aster-rename] {visibility:visible!important;pointer-events:auto!important;' +
             'position:fixed!important;top:64px!important;left:16px!important;z-index:1000!important;' +
             'right:auto!important;bottom:auto!important;margin:0!important;box-sizing:border-box!important;' +
@@ -375,6 +400,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     function refresh() {
         if (disposed || (document.hidden && panel?.isConnected && !panel.offsetWidth)) return;
         if (!panel) { attach(); return; }
+        if (menuAnchor && (!menuAnchor.isConnected || menuAnchor.getAttribute('aria-expanded') === 'false')) clearMenuAnchor();
         // Grok makes its application shell inert while a portal dialog is open.
         // Keep the column width and the last good rows until the dialog closes.
         if (hasOpenDialog()) {

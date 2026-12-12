@@ -154,8 +154,26 @@ struct BrowserTests {
         try await waitFor("chat button") { session.title == "Opened" }
         let chat = try #require(session.library.loaded.first(where: { $0.kind == .chat }))
         #expect(chat.manageable)
-        session.manage(chat)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1260, height: 740),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        view.frame.origin.x = 80
+        host.addSubview(view)
+        let anchor = NSView(frame: NSRect(x: 30, y: 480, width: 20, height: 20))
+        host.addSubview(anchor)
+        session.manage(chat, from: anchor)
         try await waitFor("management menu") { session.title == "Manage opened" }
+        let triggerPosition = try await view.evaluateJavaScript("""
+            (()=>{
+                const trigger = document.querySelector('button[data-aster-menu-anchor]');
+                if (!trigger) return false;
+                const rect = trigger.getBoundingClientRect();
+                return Math.abs(rect.left - 8) < 1 && Math.abs(rect.top - 240) < 2 && Math.abs(rect.height - 20) < 2;
+            })()
+            """)
+        #expect(triggerPosition as? Bool == true)
         _ = try await view.evaluateJavaScript("document.querySelector('[role=menuitem]').click();void 0")
         for _ in 0..<15 {
             if (try await view.evaluateJavaScript("!!document.querySelector('input[data-aster-rename]')")) as? Bool == true { break }

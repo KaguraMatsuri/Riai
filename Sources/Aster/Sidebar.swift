@@ -73,25 +73,9 @@ struct Sidebar: View {
                 .foregroundStyle(.secondary).padding(.top, 9).contentShape(Rectangle())
             }.buttonStyle(.plain)
         } else {
-            HStack(spacing: 4) {
+            SidebarNavigationRow(session: session, row: row, selected: selected) {
                 entry(row.title, symbol(for: row), isCurrent: selected) { session.activate(row) }
                     .help(row.title)
-                if row.manageable {
-                    Button("管理条目", systemImage: "ellipsis") { session.manage(row) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help(row.kind == .project ? "管理项目" : "管理对话")
-                }
-            }
-            .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(selected ? Color.accentColor.opacity(0.14) : .clear))
-            .contextMenu {
-                Button("打开") { session.activate(row) }
-                if row.manageable {
-                    Button("管理…") { session.manage(row) }
-                } else if row.kind == .chat || row.kind == .project {
-                    Button("在网页侧栏中管理") { session.showWebsite() }
-                }
             }
         }
     }
@@ -149,6 +133,55 @@ struct Sidebar: View {
         .buttonStyle(.plain)
         .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(isCurrent ? Color.accentColor.opacity(0.14) : .clear))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+}
+
+private struct SidebarNavigationRow<Content: View>: View {
+    let session: BrowserSession
+    let row: NavigationRow
+    let selected: Bool
+    @ViewBuilder let content: Content
+    @ViewState private var anchor = SidebarMenuAnchor.Position()
+
+    var body: some View {
+        HStack(spacing: 4) {
+            content
+            if row.manageable {
+                Button("管理条目", systemImage: "ellipsis") { session.manage(row, from: anchor.view) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .background { SidebarMenuAnchor(position: anchor).allowsHitTesting(false) }
+                    .help(row.kind == .project ? "管理项目" : "管理对话")
+            }
+        }
+        .listRowBackground(RoundedRectangle(cornerRadius: 9).fill(selected ? Color.accentColor.opacity(0.14) : .clear))
+        .contextMenu {
+            Button("打开") { session.activate(row) }
+            if row.manageable {
+                Button("管理…") { session.manage(row, from: anchor.view) }
+            } else if row.kind == .chat || row.kind == .project {
+                Button("在网页侧栏中管理") { session.showWebsite() }
+            }
+        }
+    }
+}
+
+private struct SidebarMenuAnchor: NSViewRepresentable {
+    final class Position {
+        weak var view: NSView?
+    }
+
+    let position: Position
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        position.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        position.view = view
     }
 }
 

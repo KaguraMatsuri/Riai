@@ -28,6 +28,8 @@ plutil -lint "$app/Contents/Info.plist"
 icon_source="Packaging/$app_name.icon"
 swift Scripts/Icon.swift "$icon_source/Assets/Character.png" "$stage/$app_name.iconset"
 iconutil -c icns "$stage/$app_name.iconset" -o "$app/Contents/Resources/$app_name.icns"
+swift Scripts/Icon.swift "$icon_source/Assets/Character.png" "$stage/$app_name-dark.iconset" dark
+iconutil -c icns "$stage/$app_name-dark.iconset" -o "$app/Contents/Resources/$app_name-dark.icns"
 # Icon Composer variants require the asset catalog compiler from Xcode 26 or newer.
 if xcrun --find actool >/dev/null 2>&1; then
     xcrun actool "$icon_source" --compile "$app/Contents/Resources" --app-icon "$app_name" \

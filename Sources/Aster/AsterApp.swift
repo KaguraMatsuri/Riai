@@ -15,7 +15,6 @@ struct AsterApp: App {
     var body: some Scene {
         Window("Riai", id: "main") {
             Workspace(session: session)
-                .onAppear { setStandardDockIcon() }
                 .onChange(of: hotKey, initial: true) { _, enabled in
                     shortcut.setEnabled(enabled) { present() }
                 }
@@ -66,15 +65,6 @@ struct AsterApp: App {
     private func zoom(by delta: CGFloat) {
         guard let view = session.view else { return }
         view.pageZoom = min(2, max(0.6, view.pageZoom + delta))
-    }
-
-    private func setStandardDockIcon() {
-        let bundle = Bundle.main
-        guard bundle.object(forInfoDictionaryKey: "CFBundleIconName") == nil,
-              let file = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
-              let url = bundle.url(forResource: file, withExtension: nil),
-              let icon = NSImage(contentsOf: url) else { return }
-        NSApp.applicationIconImage = icon
     }
 
     private func present() {
@@ -203,10 +193,24 @@ struct Workspace: View {
             session.start()
             session.refreshWebsiteAccent()
         }
-        .onChange(of: colorScheme) { _, _ in session.refreshWebsiteAccent() }
+        .onChange(of: colorScheme, initial: true) { _, _ in
+            setStandardDockIcon()
+            session.refreshWebsiteAccent()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
             session.refreshWebsiteAccent()
         }
+    }
+
+    private func setStandardDockIcon() {
+        let bundle = Bundle.main
+        if #available(macOS 26.0, *), bundle.object(forInfoDictionaryKey: "CFBundleIconName") != nil { return }
+        guard let file = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+              let light = bundle.url(forResource: file, withExtension: nil) else { return }
+        let basename = light.deletingPathExtension().lastPathComponent
+        let dark = bundle.url(forResource: basename + "-dark", withExtension: "icns")
+        let iconURL = colorScheme == .dark ? (dark ?? light) : light
+        if let icon = NSImage(contentsOf: iconURL) { NSApp.applicationIconImage = icon }
     }
 }
 

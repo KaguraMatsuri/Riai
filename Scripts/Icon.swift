@@ -10,8 +10,14 @@ guard let source = CGImageSourceCreateWithURL(artwork as CFURL, nil),
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
 let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
-let tile = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
-                  cornerWidth: 185, cornerHeight: 185, transform: nil)
+let dark = CommandLine.arguments.dropFirst(3).first == "dark"
+let tileRect = CGRect(x: 104, y: 104, width: 816, height: 816)
+let tile = CGPath(roundedRect: tileRect, cornerWidth: 186, cornerHeight: 186, transform: nil)
+let insetEdge = CGPath(roundedRect: tileRect.insetBy(dx: 5, dy: 5),
+                       cornerWidth: 184, cornerHeight: 184, transform: nil)
+let background = dark
+    ? CGColor(red: 16.0 / 255, green: 16.0 / 255, blue: 17.0 / 255, alpha: 1)
+    : CGColor(red: 251.0 / 255, green: 251.0 / 255, blue: 252.0 / 255, alpha: 1)
 
 for size in [16, 32, 128, 256, 512] {
     for density in [1, 2] {
@@ -24,14 +30,20 @@ for size in [16, 32, 128, 256, 512] {
         let scale = CGFloat(pixels) / 1024
         context.scaleBy(x: scale, y: scale)
         context.saveGState()
-        context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 24 * scale,
-                          color: CGColor(gray: 0, alpha: 0.25))
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.setShadow(offset: CGSize(width: 0, height: -8 * scale), blur: 8 * scale,
+                          color: CGColor(gray: 0, alpha: 0.16))
+        context.setFillColor(background)
         context.addPath(tile)
         context.fillPath()
         context.restoreGState()
+        context.setLineWidth(2)
+        context.setStrokeColor(CGColor(gray: 1, alpha: (dark ? 34.0 : 56.0) / 255))
         context.addPath(tile)
-        context.clip()
+        context.strokePath()
+        context.setLineWidth(1)
+        context.setStrokeColor(CGColor(gray: 0, alpha: (dark ? 82.0 : 46.0) / 255))
+        context.addPath(insetEdge)
+        context.strokePath()
         context.interpolationQuality = .high
         context.draw(character, in: CGRect(x: 0, y: 0, width: 1024, height: 1024))
         guard let rendered = context.makeImage(),

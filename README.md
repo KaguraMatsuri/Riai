@@ -13,7 +13,7 @@ open dist/Riai.app
 
 也可以打开 `dist/Riai.dmg`，把 Riai 拖入应用程序文件夹。使用本地临时签名，未公证。首次使用请在网页中登录 Grok 账号。WebKit 使用独立的持久化网站数据，无法直接继承 Safari 的登录状态。
 
-使用 Xcode 26 或更新版本的 `actool` 打包时，会编译 `Packaging/Riai.icon` 的分层图标，让 macOS 26 及更新系统处理深色、透明和着色外观。macOS 15 使用同一角色的标准图标。只有 Command Line Tools 时，打包会使用标准图标。
+使用 Xcode 26 或更新版本的 `actool` 打包时，会编译 `Packaging/Riai.icon` 的分层图标，让 macOS 26 及更新系统处理深色、透明和着色外观。只有 Command Line Tools 时，打包使用浅灰白和近黑底板的标准图标，Dock 随应用浅色和深色外观切换。
 
 ## 使用
 

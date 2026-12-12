@@ -1,28 +1,17 @@
 {
-  "fill-specializations" : [
-    {
-      "value" : { "solid" : "srgb:1.00000,1.00000,1.00000,1.00000" }
-    },
-    {
-      "appearance" : "dark",
-      "value" : { "automatic-gradient" : "srgb:0.21961,0.18824,0.29412,1.00000" }
-    },
-    {
-      "appearance" : "tinted",
-      "value" : "automatic"
-    }
-  ],
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.96000,0.96000,0.97000,1.00000"
+  },
   "groups" : [
     {
       "layers" : [
         {
-          "glass" : false,
           "image-name" : "Character.png",
           "name" : "Character"
         }
       ],
-      "shadow" : { "kind" : "neutral", "opacity" : 0.20 },
-      "specular" : false
+      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
+      "translucency" : { "enabled" : true, "value" : 0.5 }
     }
   ],
   "supported-platforms" : {

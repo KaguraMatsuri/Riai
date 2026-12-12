@@ -16,6 +16,7 @@ struct LibraryTests {
             #expect(!Site.canEnhance(url))
         }
         #expect(Site.destination(Site.home) == .web)
+        #expect(!Site.canEnhance(try #require(URL(string: "https://grok.com/?code=example"))))
         #expect(SidebarLink(URL(string: "https://grok.com/share/abcdef"), "shared") == nil)
         #expect(SidebarLink(URL(string: "https://grok.com/c/abcdef/settings"), "invalid") == nil)
         let link = try #require(SidebarLink(URL(string: "https://grok.com/project/abcdef?secret=data#foo"), " Project - Grok "))

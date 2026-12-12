@@ -7,6 +7,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     static let world = WKContentWorld.world(name: "Aster.Navigation")
     private weak var browser: WKWebView?
     private var ticket: String?
+    var isRunning: Bool { ticket != nil }
     private var expiration: Task<Void, Never>?
     private var receive: (([SidebarLink]) -> Void)?
 

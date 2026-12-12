@@ -17,6 +17,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private(set) var loading = false
     private(set) var clearing = false
     private(set) var failure: String?
+    var filterRequest = 0
     var websiteOnly = false { didSet { updateAdapter() } }
     var enhanced: Bool {
         didSet {
@@ -103,6 +104,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func navigate(_ target: URL) {
         guard Site.destination(target) == .web, let view else { return }
+        if current?.url == target, failure == nil, !view.isLoading { focus(); return }
         failure = nil
         if let item = Site.item(target), let entry = (view.backForwardList.backList.reversed() + view.backForwardList.forwardList)
             .first(where: { $0.url == item.url }) {
@@ -142,7 +144,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         url = view.url
         if changed {
             current = nil
-            adapter.stop()
+            // Same-document route changes keep the same sidebar and observer alive.
+            if url.map(Site.canEnhance) != true { adapter.stop() }
         }
         guard let url, Site.destination(url) == .web else {
             title = "登录"
@@ -153,7 +156,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         // Give the SPA time to update title and URL together. Coalesce state changes.
         settle?.cancel()
         settle = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(65))
             guard !Task.isCancelled, let self, let view = self.view, !view.isLoading,
                   view.url == url, self.committed, self.failure == nil else { return }
             let name = Site.title(view.title)
@@ -162,7 +165,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             if let current = self.current { self.library.visit(current) }
             if self.lastCommitted != url {
                 self.lastCommitted = url
-                self.updateAdapter()
+                if !self.adapter.isRunning { self.updateAdapter() }
             }
         }
     }
@@ -203,7 +206,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         finishInterval()
         let nsError = error as NSError
         if (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) ||
-            (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) { return }
+            (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+            if !webView.isLoading, lastCommitted != nil, webView.url == lastCommitted {
+                committed = true
+                readState()
+                updateAdapter()
+            }
+            return
+        }
         adapter.stop()
         failure = error.localizedDescription
         loading = false
@@ -343,5 +353,20 @@ extension BrowserSession: WKUIDelegate {
         alert.messageText = frame.securityOrigin.host
         alert.informativeText = message
         await alert.beginSheetModal(for: window)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        guard let window = webView.window, frame.isMainFrame else { return nil }
+        let alert = NSAlert()
+        alert.messageText = frame.securityOrigin.host
+        alert.informativeText = prompt
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 310, height: 24))
+        field.stringValue = defaultText ?? ""
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn ? field.stringValue : nil
     }
 }

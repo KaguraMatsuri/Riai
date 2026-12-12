@@ -15,6 +15,7 @@ struct Sidebar: View {
                     .frame(width: 29, height: 29)
                     .background(.indigo.gradient, in: .rect(cornerRadius: 9))
                 Text("Aster").font(.system(size: 21, weight: .semibold, design: .rounded))
+                    .fixedSize()
                 Spacer()
                 Button("新对话", systemImage: "square.and.pencil") { session.navigate(Site.home) }
                     .labelStyle(.iconOnly).buttonStyle(.plain).font(.title3).help("新对话  ⌘N")
@@ -72,7 +73,7 @@ struct Sidebar: View {
                 Button("完整网页", systemImage: "globe") { session.showWebsite() }
                     .font(.callout).buttonStyle(.plain).foregroundStyle(.secondary)
                     .help("显示官网的完整界面  ⌃⌘S")
-            }.padding(.horizontal, 18).padding(.vertical, 15)
+            }.lineLimit(1).padding(.horizontal, 18).padding(.vertical, 15)
         }
     }
 
@@ -110,7 +111,7 @@ struct Sidebar: View {
                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: symbol).frame(width: 18).foregroundStyle(isCurrent ? Color.indigo : .secondary)
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(Color.indigo.opacity(isCurrent ? 1 : 0.82))
                 Text(name).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
             }.frame(minHeight: 28).contentShape(Rectangle())

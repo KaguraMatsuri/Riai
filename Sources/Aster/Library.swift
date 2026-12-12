@@ -32,7 +32,7 @@ enum Site {
     }
 
     static func canEnhance(_ url: URL) -> Bool {
-        guard destination(url) == .web else { return false }
+        guard destination(url) == .web, url.query == nil, url.fragment == nil else { return false }
         return url.path == "/" || url.path.isEmpty || url.path == "/imagine" || item(url) != nil
     }
 

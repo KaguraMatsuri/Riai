@@ -1,9 +1,9 @@
 import SwiftUI
 import WebKit
 
-
 // Select the property wrapper explicitly when the CLT lacks the new SwiftUI macro plugin.
 typealias ViewState<Value> = SwiftUI.State<Value>
+
 @main
 struct AsterApp: App {
     @ViewState private var session = BrowserSession()
@@ -39,6 +39,12 @@ struct AsterApp: App {
                     .keyboardShortcut("n")
             }
             CommandMenu("浏览") {
+                Button("筛选侧栏") {
+                    present()
+                    session.websiteOnly = false
+                    session.filterRequest += 1
+                }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Divider()
                 Button("后退") { session.view?.goBack() }.keyboardShortcut("[").disabled(!session.canGoBack)
                 Button("前进") { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
                 Button("重新载入") { session.retry() }.keyboardShortcut("r")
@@ -89,7 +95,8 @@ struct Workspace: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             Sidebar(session: session, query: $query, filtering: $filtering)
-                .navigationSplitViewColumnWidth(min: 205, ideal: 255, max: 380)
+                .frame(minWidth: 224, idealWidth: 255, maxWidth: 380)
+                .navigationSplitViewColumnWidth(min: 224, ideal: 255, max: 380)
                 .toolbar(removing: .sidebarToggle)
         } detail: {
             ZStack {
@@ -158,14 +165,11 @@ struct Workspace: View {
             let hidden = value == .detailOnly
             if session.websiteOnly != hidden { session.websiteOnly = hidden }
         }
-        .background {
-            Button("筛选侧栏") {
-                session.websiteOnly = false
-                Task { @MainActor in
-                    await Task.yield()
-                    filtering = true
-                }
-            }.keyboardShortcut("f", modifiers: [.command, .shift]).hidden()
+        .onChange(of: session.filterRequest) { _, _ in
+            Task { @MainActor in
+                await Task.yield()
+                filtering = true
+            }
         }
         .task {
             await Task.yield()

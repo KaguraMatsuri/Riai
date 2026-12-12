@@ -25,6 +25,10 @@ struct BrowserTests {
         session.start(at: nil)
         defer { session.shutDown() }
         let view = try #require(session.view)
+        #expect(session.responds(to: NSSelectorFromString("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:")))
+        #expect(session.responds(to: NSSelectorFromString("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:")))
+        #expect(session.files.responds(to: NSSelectorFromString("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:")))
+        #expect(!view.configuration.websiteDataStore.isPersistent)
         view.frame = NSRect(x: 0, y: 0, width: 1050, height: 700)
         let html = """
         <title>Fixture - Grok</title><style>body { display:flex; margin:0 } aside {width:240px;height:100vh} main {flex:1}</style>
@@ -37,8 +41,18 @@ struct BrowserTests {
         session.enhanced = true
         try await waitFor("native sidebar") { session.library.loaded.count == 2 }
         #expect(session.library.loaded.map(\.title) == ["Chat", "Project"])
+        let width = try await view.evaluateJavaScript("document.querySelector('main').clientWidth")
+        #expect(width as? Int == 1050)
         _ = try await view.evaluateJavaScript("document.querySelector('aside a').textContent='Renamed'; void 0")
         try await waitFor("rename") { session.library.loaded.first?.title == "Renamed" }
+        _ = try await view.evaluateJavaScript("history.pushState({}, '', '/c/abcdef');document.title='Renamed - Grok';void 0")
+        try await waitFor("client-side navigation") { session.current?.title == "Renamed" }
+        #expect(session.library.recent.count == 1)
+        #expect(session.library.loaded.count == 2)
+        session.background = true
+        #expect(session.library.loaded.isEmpty)
+        session.background = false
+        try await waitFor("foreground") { session.library.loaded.count == 2 }
         session.websiteOnly = true
         #expect(session.library.loaded.isEmpty)
         let display = try await view.evaluateJavaScript("getComputedStyle(document.querySelector('aside')).display")
@@ -50,6 +64,12 @@ struct BrowserTests {
         let text = try await view.evaluateJavaScript("document.querySelector('textarea').value")
         #expect(text as? String == "draft")
         #expect(session.view === view)
+        session.webViewWebContentProcessDidTerminate(view)
+        #expect(session.failure != nil)
+        session.shutDown()
+        #expect(session.view == nil)
+        #expect(view.navigationDelegate == nil)
+        #expect(view.uiDelegate == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
@@ -68,13 +88,52 @@ struct BrowserTests {
         print("Public WebKit page finished in \(start.duration(to: .now)), host=\(view.url?.host() ?? "-"), title=\(view.title ?? "-"), error=\(session.failure ?? "-")")
         try #require(session.failure == nil)
         #expect(view.url?.host() == "grok.com")
-        for _ in 0..<40 {
-            if try await view.evaluateJavaScript("!!document.querySelector('textarea, [contenteditable=true], [role=textbox]')") as? Bool == true {
-                print("Public composer ready in \(start.duration(to: .now))")
+        let hasComposer = """
+        [...document.querySelectorAll('textarea, [contenteditable=true], [role=textbox]')].some(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.width > 80 && rect.height > 8 && rect.bottom > 0 && rect.top < innerHeight &&
+                   !el.disabled && getComputedStyle(el).visibility === "visible";
+        })
+        """
+        for _ in 0..<60 {
+            if !view.isLoading, view.url?.host() == "grok.com",
+               (try? await view.evaluateJavaScript(hasComposer)) as? Bool == true {
+                print("Public composer ready in \(start.duration(to: .now)), title=\(view.title ?? "-")")
                 return
             }
             try await Task.sleep(for: .milliseconds(250))
         }
         Issue.record("No public composer found in WKWebView. Page title: \(view.title ?? "-")")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
+    func emailSignInLanding() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: store)
+        defer { session.shutDown() }
+        session.start(at: nil)
+        let view = try #require(session.view)
+        view.frame = NSRect(x: 0, y: 0, width: 1100, height: 760)
+        let login = try #require(URL(string: "https://grok.com/sign-in?return_to=%2F"))
+        view.load(URLRequest(url: login))
+        // Public landing screen only. Never fill or submit the form, or inspect field values.
+        let hasEmailOption = """
+        [...document.querySelectorAll('input[type=email],input[autocomplete=username],button,a')].some(el =>
+            el.getBoundingClientRect().width > 0 && (el.matches('input') || /e-?mail|邮箱|邮件|電郵|電子郵/.test(el.innerText.toLowerCase())))
+        """
+        for _ in 0..<90 {
+            if !view.isLoading, let url = view.url, Site.destination(url) == .account,
+               (try? await view.evaluateJavaScript(hasEmailOption)) as? Bool == true {
+                print("Email sign-in option found on \(url.host() ?? "-")")
+                #expect(session.library.loaded.isEmpty)
+                #expect(session.library.recent.isEmpty)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        Issue.record("No email sign-in control at \(view.url?.host() ?? "-"), title=\(view.title ?? "-")")
     }
 }

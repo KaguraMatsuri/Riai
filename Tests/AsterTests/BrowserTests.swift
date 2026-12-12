@@ -61,10 +61,11 @@ struct BrowserTests {
             </style>
             <div data-app-shell>
               <aside id="app-sidebar">
+                <button aria-keyshortcuts="Meta+J"><span data-sidebar-item-label>New chat</span></button>
                 <button id="menu" onclick="document.getElementById('actions').hidden=false">Menu</button>
                 <button aria-keyshortcuts="Meta+K" onclick="document.title='Search opened'">Search</button>
               </aside>
-              <main><textarea>draft</textarea></main>
+              <main><textarea>draft</textarea><button aria-keyshortcuts="Meta+J">Unrelated</button></main>
               <button aria-controls="app-sidebar" aria-expanded="true" onclick="
                 const panel = document.getElementById('app-sidebar');
                 panel.hidden = !panel.hidden;
@@ -86,11 +87,24 @@ struct BrowserTests {
         let styled = try await view.evaluateJavaScript(sidebarStyle) as? String
         #expect(styled != nil && styled != "rgb(255, 0, 0)")
         #expect((try await view.evaluateJavaScript("window.initialSidebarColor")) as? String == styled)
+        let glassApplied = """
+            (() => {
+                const panel = window.initialSidebar;
+                const glass = getComputedStyle(panel, '::before');
+                return glass.content !== 'none' && glass.pointerEvents === 'none' &&
+                    parseFloat(glass.width) < panel.offsetWidth && parseFloat(glass.borderRadius) > 0 &&
+                    getComputedStyle(panel.querySelector('button')).boxShadow !== 'none' &&
+                    getComputedStyle(document.querySelector('main button')).boxShadow === 'none';
+            })()
+            """
+        #expect((try await view.evaluateJavaScript(glassApplied)) as? Bool == true)
         #expect((try await view.evaluateJavaScript("document.querySelector('main').offsetLeft")) as? Int == 254)
 
         session.sidebarStyled = false
         #expect((try await view.evaluateJavaScript(sidebarStyle)) as? String == "rgb(255, 0, 0)")
+        #expect((try await view.evaluateJavaScript("getComputedStyle(window.initialSidebar, '::before').content")) as? String == "none")
         session.sidebarStyled = true
+        #expect((try await view.evaluateJavaScript(glassApplied)) as? Bool == true)
         #expect((try await view.evaluateJavaScript(sidebarStyle)) as? String == styled)
         #expect((try await view.evaluateJavaScript("window.initialSidebar === document.getElementById('app-sidebar')")) as? Bool == true)
         #expect((try await view.evaluateJavaScript("document.querySelector('textarea').value")) as? String == "draft")

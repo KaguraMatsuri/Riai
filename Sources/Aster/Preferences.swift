@@ -18,7 +18,7 @@ struct Preferences: View {
             }
             Section {
                 Toggle("使用 Riai 的侧栏样式", isOn: $session.sidebarStyled)
-                Text("调整 Grok 侧栏的颜色、间距和滚动条。侧栏和菜单仍由 Grok 处理。")
+                Text("为 Grok 的侧栏和按钮应用 Liquid Glass 风格，跟随系统强调色。")
                     .font(.callout).foregroundStyle(.secondary)
                 Link("查看 Grok 使用规则", destination: URL(string: "https://spacexsi.com/legal/acceptable-use-policy")!)
             } header: { Text("侧栏外观") }

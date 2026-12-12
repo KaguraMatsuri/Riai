@@ -11,7 +11,6 @@ struct LibraryTests {
         ] {
             let url = try #require(URL(string: "https://\(route)?state=fixture"))
             #expect(Site.destination(url) == .account, "Rejected sign-in route: \(route)")
-            #expect(!Site.canEnhance(url))
             #expect(SidebarLink(url, "Sign in") == nil)
         }
         for bad in ["http://auth.grokipedia.com/", "https://auth.grokipedia.com:8443/",
@@ -32,10 +31,8 @@ struct LibraryTests {
         for address in ["https://accounts.x.ai/sign-in", "https://accounts.spacexsi.com", "https://grok.com/auth/callback"] {
             let url = try #require(URL(string: address))
             #expect(Site.destination(url) == .account)
-            #expect(!Site.canEnhance(url))
         }
         #expect(Site.destination(Site.home) == .web)
-        #expect(!Site.canEnhance(try #require(URL(string: "https://grok.com/?code=example"))))
         #expect(SidebarLink(URL(string: "https://grok.com/share/abcdef"), "shared") == nil)
         #expect(SidebarLink(URL(string: "https://grok.com/c/abcdef/settings"), "invalid") == nil)
         let link = try #require(SidebarLink(URL(string: "https://grok.com/project/abcdef?secret=data#foo"), " Project - Grok "))
@@ -63,15 +60,5 @@ struct LibraryTests {
         #expect(reopened.favorites == [last])
         reopened.clearAll()
         #expect(Library(defaults: store).favorites.isEmpty)
-    }
-
-    @Test @MainActor func adapterValidation() {
-        let row: [String: Any] = ["id": 1, "kind": "chat", "title": "Demo", "path": "/c/123456"]
-        #expect(WebAdapter.decode([row])?.count == 1)
-        #expect(WebAdapter.decode([row, row]) == nil)
-        #expect(WebAdapter.decode([row, ["id": 2, "kind": "chat", "path": "//evil.example/c/123456", "title": "link"]]) == nil)
-        #expect(WebAdapter.decode([["id": 1, "kind": "chat", "title": "auth", "path": "/auth/sign-in"]]) == nil)
-        #expect(WebAdapter.decode(Array(repeating: row, count: 201)) == nil)
-        #expect(WebAdapter.decode([]) == nil)
     }
 }

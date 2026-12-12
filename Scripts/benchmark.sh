@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
 Scripts/test.sh -c release --filter LibraryTests
-for mode in bare native enhanced; do
+for mode in bare website styled; do
     echo "Running $mode"
     before=$(mktemp)
     trap 'rm -f "$before"' EXIT

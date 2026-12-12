@@ -5,8 +5,6 @@ import os
 
 @MainActor @Observable
 final class BrowserSession: NSObject, WKNavigationDelegate {
-    private enum SidebarState { case preparing, native, website }
-
     let library: Library
     let defaults: UserDefaults
     let files = FileTransfers()
@@ -20,57 +18,34 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private(set) var clearing = false
     private(set) var failure: String?
     private(set) var blockedLoginHost: String?
-    var filterRequest = 0
-    var websiteOnly = false { didSet { if oldValue != websiteOnly { resetSidebar() } } }
-    var sidebarCollapsed = false
-    private var sidebarState: SidebarState = .preparing
-    private var prefersNativeSidebar: Bool { enhanced && !websiteOnly }
-    var isPreparingSidebar: Bool { prefersNativeSidebar && sidebarState == .preparing }
-    var canPresentSidebar: Bool { prefersNativeSidebar && sidebarState == .native }
-    private var usesNativeSidebar: Bool { isPreparingSidebar || canPresentSidebar }
-    var showsSidebar: Bool { usesNativeSidebar && !sidebarCollapsed }
     var canToggleSidebar: Bool {
-        usesNativeSidebar || (!clearing && !loading && failure == nil && blockedLoginHost == nil &&
-                              url.map(Site.destination) == .web)
+        !clearing && !loading && failure == nil && blockedLoginHost == nil && url.map(Site.destination) == .web
     }
 
     func toggleSidebar() {
-        guard canToggleSidebar else { return }
-        if usesNativeSidebar {
-            sidebarCollapsed.toggle()
-        } else if let view {
-            adapter.toggleWebsiteSidebar(in: view)
-        }
+        runSidebarControl(SidebarAppearance.toggle)
     }
 
-    func activate(_ row: NavigationRow) {
-        guard canPresentSidebar, library.loaded.contains(row) else { return }
-        adapter.activate(row)
-    }
-
-    func manage(_ row: NavigationRow, from anchor: NSView? = nil) {
-        guard canPresentSidebar, row.manageable, library.loaded.contains(row) else { return }
+    func searchSidebar() {
         focus()
-        var viewportAnchor: ClosedRange<Double>?
-        if let view, let anchor, let window = view.window, anchor.window === window, view.bounds.height > 0 {
-            let rect = view.convert(anchor.convert(anchor.bounds, to: nil), from: nil)
-            let offset = view.isFlipped ? rect.minY - view.bounds.minY : view.bounds.maxY - rect.maxY
-            let top = max(0, offset) / view.bounds.height
-            let bottom = min(view.bounds.height, offset + rect.height) / view.bounds.height
-            if top < bottom { viewportAnchor = top...bottom }
-        }
-        adapter.manage(row, anchor: viewportAnchor)
+        runSidebarControl(SidebarAppearance.search)
     }
 
-    var enhanced: Bool {
+    private func runSidebarControl(_ script: String) {
+        guard canToggleSidebar, let view else { return }
+        view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    var sidebarStyled: Bool {
         didSet {
-            defaults.set(enhanced, forKey: "useNativeNavigation")
-            resetSidebar()
+            defaults.set(sidebarStyled, forKey: "styleSidebar")
+            guard let view else { return }
+            configurePageScripts(view.configuration.userContentController)
+            updateSidebarStyle(in: view)
         }
     }
 
     @ObservationIgnored private let dataStore: WKWebsiteDataStore
-    @ObservationIgnored private let adapter = WebAdapter()
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var settle: Task<Void, Never>?
     @ObservationIgnored private var popup: NSWindow?
@@ -85,7 +60,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         self.dataStore = dataStore
         self.defaults = defaults
         self.library = Library(defaults: defaults)
-        self.enhanced = defaults.object(forKey: "useNativeNavigation") as? Bool ?? true
+        self.sidebarStyled = (defaults.object(forKey: "styleSidebar") as? Bool) ??
+            (defaults.object(forKey: "useNativeNavigation") as? Bool) ?? true
         super.init()
     }
 
@@ -94,8 +70,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        configuration.userContentController.addUserScript(WKUserScript(source: Self.pageChrome,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        configurePageScripts(configuration.userContentController)
         let browser = WKWebView(frame: .zero, configuration: configuration)
         browser.allowsBackForwardNavigationGestures = true
         browser.allowsMagnification = true
@@ -112,6 +87,20 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
         observations = [observe(\.url), observe(\.title), observe(\.canGoBack), observe(\.canGoForward), observe(\.isLoading)]
         if let destination { navigate(destination) }
+    }
+
+    private func configurePageScripts(_ controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: SidebarAppearance.install(enabled: sidebarStyled),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        controller.addUserScript(WKUserScript(source: Self.pageChrome,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+    }
+
+    private func updateSidebarStyle(in view: WKWebView) {
+        guard let url = view.url, Site.destination(url) == .web else { return }
+        view.callAsyncJavaScript(SidebarAppearance.setEnabled,
+            arguments: ["enabled": sidebarStyled], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     private static let pageChrome = #"""
@@ -151,7 +140,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func shutDown() {
         settle?.cancel()
-        stopSidebar()
         closePopup()
         signingIn.removeAll()
         blockedLoginHost = nil
@@ -210,11 +198,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         view?.load(URLRequest(url: Site.signIn))
     }
 
-    func showWebsite() {
-        websiteOnly = true
-        focus()
-    }
-
     func focus() {
         if let view { view.window?.makeFirstResponder(view) }
     }
@@ -230,18 +213,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
         loading = view.isLoading
-        let previousWasEligible = url.map(Site.canEnhance)
-        let changed = url != view.url
+        if url != view.url { current = nil }
         url = view.url
-        if changed {
-            current = nil
-            if let url, !Site.canEnhance(url) {
-                stopSidebar()
-            } else if previousWasEligible == false, committed {
-                resetSidebar()
-            }
-        }
-        startSidebarIfReady()
         guard let url, Site.destination(url) == .web else {
             title = "登录"
             if let url, Site.destination(url) == .account { library.clearRecent() }
@@ -262,31 +235,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func stopSidebar() {
-        adapter.stop(reportEmpty: false)
-        library.replaceLoaded([])
-        sidebarState = .website
-    }
-
-    private func resetSidebar(forNavigation: Bool = false) {
-        stopSidebar()
-        if prefersNativeSidebar, failure == nil, blockedLoginHost == nil,
-           forNavigation || url.map(Site.canEnhance) != false {
-            sidebarState = .preparing
-        }
-        startSidebarIfReady()
-    }
-
-    private func startSidebarIfReady() {
-        guard isPreparingSidebar, !adapter.isRunning, committed, let view,
-              let url = view.url, Site.canEnhance(url) else { return }
-        adapter.start(in: view) { [weak self] rows in
-            guard let self else { return }
-            self.library.replaceLoaded(rows)
-            self.sidebarState = rows.isEmpty ? .website : .native
-        }
-    }
-
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === view else { return }
         blockedLoginHost = nil
@@ -295,7 +243,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         committed = false
         failure = nil
         settle?.cancel()
-        resetSidebar(forNavigation: true)
     }
 
     private func finishInterval() {
@@ -308,8 +255,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === view else { return }
         committed = true
-        if sidebarState == .website, webView.url.map(Site.canEnhance) == true { resetSidebar() }
         readState()
+        updateSidebarStyle(in: webView)
         refreshWebsiteAccent()
     }
 
@@ -333,11 +280,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             if !webView.isLoading, lastCommitted != nil, webView.url == lastCommitted {
                 committed = true
                 readState()
-                resetSidebar()
             }
             return
         }
-        stopSidebar()
         failure = error.localizedDescription
         loading = false
     }
@@ -353,7 +298,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === view else { closePopup(); return }
         finishInterval()
-        stopSidebar()
         failure = "网页进程已退出。重新载入可能会丢失尚未发送的内容。"
         loading = false
     }

@@ -52,7 +52,7 @@ struct Benchmarks {
         } else {
             session.start(at: nil)
             browser = try #require(session.view)
-            session.enhanced = mode == "enhanced"
+            session.sidebarStyled = mode == "styled"
             window.contentView = NSHostingView(rootView: Workspace(session: session))
         }
         let host = try #require(window.contentView)
@@ -62,14 +62,13 @@ struct Benchmarks {
         let blocks = String(repeating: "<article><h3>Swift</h3><pre>let answer = 42</pre></article>", count: 500)
         browser.loadHTMLString("""
           <title>Baseline</title><style>body{margin:0;display:flex}aside{width:230px;height:100vh;overflow:auto}main{flex:1}</style>
-          <aside>\(rows)</aside><main><textarea>draft</textarea>\(blocks)</main>
+          <aside id="app-sidebar">\(rows)</aside><main><textarea>draft</textarea>\(blocks)</main>
           """, baseURL: Site.home)
         try await wait { !browser.isLoading && browser.title == "Baseline" }
         if mode != "bare" {
             try await wait { session.title == "Baseline" }
             host.layoutSubtreeIfNeeded()
             try #require(browser.window === window)
-            if mode == "enhanced" { try await wait { session.library.loaded.count == 100 } }
         }
         if let output = ProcessInfo.processInfo.environment["ASTER_RENDER"], mode != "bare" {
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -95,7 +94,6 @@ struct Benchmarks {
             #expect(session.current?.title == "Conversation 100")
             #expect(session.view === browser)
             #expect(session.library.recent.count >= 90)
-            if mode == "enhanced" { #expect(session.library.loaded.count == 100) }
         }
         let footprint = try footprintMiB()
         let idleAt = ProcessInfo.processInfo.systemUptime

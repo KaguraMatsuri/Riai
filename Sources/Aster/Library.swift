@@ -34,13 +34,6 @@ enum Site {
         }
     }
 
-    static func canEnhance(_ url: URL) -> Bool {
-        guard destination(url) == .web, url.fragment == nil else { return false }
-        let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        guard parameters.allSatisfy({ ["rid", "ref", "model", "tab"].contains($0.name) }) else { return false }
-        return url.path == "/" || url.path.isEmpty || ["/imagine", "/library", "/projects", "/history", "/files", "/tasks"].contains(url.path) || item(url) != nil
-    }
-
     // Only retain known resource paths. Never persist authentication queries or fragments.
     static func item(_ url: URL) -> (url: URL, kind: SidebarLink.Kind)? {
         guard destination(url) == .web else { return nil }
@@ -84,7 +77,6 @@ struct SidebarLink: Identifiable, Equatable, Codable, Sendable {
 final class Library {
     private(set) var recent: [SidebarLink] = []
     private(set) var favorites: [SidebarLink] = []
-    private(set) var loaded: [NavigationRow] = []
     @ObservationIgnored private let defaults: UserDefaults
     private static let key = "favorites.v1"
 
@@ -111,15 +103,10 @@ final class Library {
         defaults.set(try? JSONEncoder().encode(favorites), forKey: Self.key)
     }
 
-    func replaceLoaded(_ links: [NavigationRow]) {
-        if loaded != links { loaded = links }
-    }
-
     func clearRecent() { recent.removeAll() }
 
     func clearAll() {
         recent.removeAll()
-        loaded.removeAll()
         favorites.removeAll()
         defaults.removeObject(forKey: Self.key)
     }

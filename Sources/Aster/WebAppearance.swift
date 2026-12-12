@@ -1,7 +1,7 @@
-enum SidebarAppearance {
+enum WebAppearance {
     static let setEnabled = #"""
     if (location.origin === 'https://grok.com') {
-        const style = document.getElementById('riai-sidebar-style');
+        const style = document.getElementById('riai-glass-style');
         if (style) style.media = enabled ? 'all' : 'not all';
     }
     """#
@@ -11,9 +11,9 @@ enum SidebarAppearance {
         (() => {
             const installStyle = () => {
                 if (location.origin !== 'https://grok.com' ||
-                    document.getElementById('riai-sidebar-style') || !document.documentElement) return;
+                    document.getElementById('riai-glass-style') || !document.documentElement) return;
                 const style = document.createElement('style');
-                style.id = 'riai-sidebar-style';
+                style.id = 'riai-glass-style';
                 style.media = \#(enabled ? "'all'" : "'not all'");
                 style.textContent = `\#(stylesheet)`;
                 (document.head || document.documentElement).append(style);
@@ -24,11 +24,11 @@ enum SidebarAppearance {
         """#
     }
 
+    // Grok removes aria-controls when collapsed, but keeps the keyboard shortcut.
+    private static let sidebarToggle = #"button:is([aria-controls="app-sidebar"], [aria-keyshortcuts~="Meta+B"])"#
+
     private static let stylesheet = #"""
-    /* The site owns the panel's size, collapse transition and resize handle. */
-    :where(aside#app-sidebar) { position: relative; }
-    aside#app-sidebar,
-    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts="Meta+B"]) {
+    :root {
         --riai-accent: var(--riai-system-accent, #007aff);
         --riai-ink: light-dark(#202024, #f3f3f6);
         --riai-secondary: color-mix(in srgb, var(--riai-ink) 62%, transparent);
@@ -36,7 +36,23 @@ enum SidebarAppearance {
         --riai-control: light-dark(rgb(255 255 255 / 56%), rgb(255 255 255 / 10%));
         --riai-rim: inset 0 1px 1px light-dark(#fffe, #fff3),
             inset 0 0 0 0.5px light-dark(#fff9, #fff2), 0 0 0 0.5px #0001, 0 2px 5px #0000000a;
+        --riai-blur: saturate(160%) blur(24px);
+        --riai-popup-fill: linear-gradient(135deg, light-dark(#ffffff80, #ffffff0d), transparent 45%),
+            light-dark(rgb(245 245 248 / 88%), rgb(39 39 44 / 90%));
+        --riai-popup-shadow: inset 0 1px 1px light-dark(#fff, #fff3),
+            inset 0 0 0 0.5px light-dark(#fffb, #ffffff1f),
+            0 1px 4px #00000012, 0 12px 36px light-dark(#14142124, #0006);
     }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        :root {
+            --riai-blur: none;
+            --riai-popup-fill: light-dark(#fafafa, #29292c);
+            --riai-popup-shadow: 0 0 0 1px var(--riai-secondary), 0 6px 18px #0002;
+        }
+    }
+
+    /* The site owns the panel's size, collapse transition and resize handle. */
+    :where(aside#app-sidebar) { position: relative; }
     aside#app-sidebar {
         isolation: isolate;
         background: transparent !important;
@@ -54,8 +70,8 @@ enum SidebarAppearance {
             radial-gradient(ellipse 135% 45% at 5% 0%, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent),
             radial-gradient(ellipse 140% 55% at 90% 105%, color-mix(in srgb, var(--riai-accent) 6%, transparent), transparent),
             light-dark(rgb(231 232 237 / 78%), rgb(46 46 51 / 80%));
-        -webkit-backdrop-filter: saturate(160%) blur(24px);
-        backdrop-filter: saturate(160%) blur(24px);
+        -webkit-backdrop-filter: var(--riai-blur);
+        backdrop-filter: var(--riai-blur);
         box-shadow: inset 0 1px 1px light-dark(#fff, #ffffff38),
             inset 0 0 0 1px light-dark(#ffffff80, #ffffff12),
             0 0 0 0.5px light-dark(#0002, #0006), 0 3px 12px light-dark(#16192312, #0004);
@@ -67,8 +83,14 @@ enum SidebarAppearance {
     }
     #app-sidebar header { padding-inline-end: 8px !important; }
 
-    /* The site's search and collapse controls sit over the header, outside the aside. */
-    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts="Meta+B"]),
+    /* Keep the original click target for the native toolbar. Collapse its tooltip
+       wrapper too, so the remaining search control occupies a single circle. */
+    [data-app-shell] [data-leading-chrome] \#(sidebarToggle),
+    [data-app-shell] [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child) {
+        --riai-toolbar-toggle: hidden;
+        display: none !important;
+    }
+    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts~="Meta+K"]),
     #app-sidebar header button[data-icon-button],
     #app-sidebar button[aria-keyshortcuts="Meta+J"],
     #app-sidebar footer > div:has([data-account-trigger]) {
@@ -77,10 +99,10 @@ enum SidebarAppearance {
         border-radius: 999px !important;
         box-shadow: var(--riai-rim) !important;
     }
-    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts="Meta+B"]) {
+    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts~="Meta+K"]) {
         margin-inline-start: 4px;
     }
-    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts="Meta+B"]) button,
+    [data-app-shell] [data-leading-chrome] button[aria-keyshortcuts~="Meta+K"],
     #app-sidebar header button[data-icon-button] {
         color: var(--riai-ink) !important;
         border-radius: 50% !important;
@@ -127,7 +149,7 @@ enum SidebarAppearance {
     #app-sidebar [data-scroll-fade-viewport] button:has([data-sidebar-item-label]):hover,
     #app-sidebar [data-icon-button]:hover,
     #app-sidebar [data-account-trigger]:hover,
-    [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts="Meta+B"]) button:hover {
+    [data-app-shell] [data-leading-chrome] button[aria-keyshortcuts~="Meta+K"]:hover {
         background-color: var(--riai-hover) !important;
     }
     #app-sidebar button[aria-keyshortcuts="Meta+J"]:hover,
@@ -159,11 +181,41 @@ enum SidebarAppearance {
 
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
         aside#app-sidebar::before {
-            -webkit-backdrop-filter: none;
-            backdrop-filter: none;
             background: light-dark(#ebebef, #29292c);
             box-shadow: inset 0 0 0 1px var(--riai-secondary);
         }
+    }
+
+    /* Match the surface, not its portal, focus guards, backdrop or positioning
+       wrapper. A list of results inside a dialog shares the dialog's glass. */
+    :root :is(
+        dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"],
+        [role="menu"], [role="tooltip"], [popover], [data-sonner-toast],
+        [data-slot="popover-content"], [data-slot="hover-card-content"],
+        [data-base-ui-portal] [data-base-ui-focusable][data-side],
+        [data-radix-popper-content-wrapper] > [data-side],
+        [data-base-ui-portal] [role="listbox"],
+        [role="listbox"]:is([data-side], [data-open], [data-state="open"])
+    ):not([role="presentation"], [data-grok-overlay], [data-dialog-overlay],
+           [data-base-ui-focus-guard], [data-base-ui-portal],
+           :is(dialog, [role="dialog"], [role="menu"], [popover]) [role="listbox"]) {
+        background: var(--riai-popup-fill) !important;
+        -webkit-backdrop-filter: var(--riai-blur) !important;
+        backdrop-filter: var(--riai-blur) !important;
+        border-color: light-dark(#00000014, #ffffff21) !important;
+        border-radius: var(--riai-popup-radius, 18px) !important;
+        box-shadow: var(--riai-popup-shadow) !important;
+    }
+    :is(dialog, [role="dialog"], [role="alertdialog"]) { --riai-popup-radius: 24px; }
+    [role="tooltip"] {
+        --riai-popup-radius: 10px;
+        color: var(--riai-ink) !important;
+    }
+    [role="menu"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+        border-radius: 10px !important;
+    }
+    [role="menu"] [role^="menuitem"]:is(:hover, [data-highlighted]):not([aria-disabled="true"], :disabled) {
+        background-color: color-mix(in srgb, var(--riai-accent) 15%, transparent) !important;
     }
     """#
 
@@ -171,15 +223,21 @@ enum SidebarAppearance {
     if (location.origin !== 'https://grok.com') return;
     const panel = document.querySelector('aside#app-sidebar');
     const shell = panel?.closest('[data-app-shell]') ?? document.querySelector('[data-app-shell]') ?? document;
-    const available = button => !button.matches(':disabled,[aria-disabled=true]') &&
-        !button.closest('[inert],[aria-hidden=true]') && button.getClientRects().length &&
+    const enabled = button => !button.matches(':disabled,[aria-disabled=true]') &&
+        !button.closest('[inert],[aria-hidden=true]');
+    const available = button => enabled(button) && button.getClientRects().length &&
         getComputedStyle(button).visibility === 'visible';
     """#
 
     static let toggle = shellControl + #"""
 
-    const control = [...shell.querySelectorAll('button[aria-controls="app-sidebar"]')].find(available) ??
-        [...shell.querySelectorAll('button[aria-expanded]:has(use[href$="-layout-sidebar-left"])')].find(available);
+    const controls = [...shell.querySelectorAll(
+        'button[aria-controls="app-sidebar"],[data-leading-chrome] \#(sidebarToggle),' +
+        'button[aria-expanded]:has(use[href$="-layout-sidebar-left"])'
+    )];
+    const control = controls.find(available) ?? controls.find(button =>
+        enabled(button) && getComputedStyle(button).getPropertyValue('--riai-toolbar-toggle').trim() === 'hidden'
+    );
     control?.click();
     """#
 

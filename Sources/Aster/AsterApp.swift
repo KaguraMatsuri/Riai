@@ -39,8 +39,8 @@ struct AsterApp: App {
                 Button("显示或隐藏侧栏", action: session.toggleSidebar)
                     .keyboardShortcut("s", modifiers: [.command, .control])
                     .disabled(!session.canToggleSidebar)
-                Toggle("使用 Riai 的侧栏样式", isOn: Binding(
-                    get: { session.sidebarStyled }, set: { session.sidebarStyled = $0 }
+                Toggle("使用 Riai 的玻璃样式", isOn: Binding(
+                    get: { session.usesGlassStyle }, set: { session.usesGlassStyle = $0 }
                 ))
                 Button("在浏览器中打开") { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])

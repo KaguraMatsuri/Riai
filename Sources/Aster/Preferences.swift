@@ -17,11 +17,11 @@ struct Preferences: View {
                 }
             }
             Section {
-                Toggle("使用 Riai 的侧栏样式", isOn: $session.sidebarStyled)
-                Text("为 Grok 的侧栏和按钮应用 Liquid Glass 风格，跟随系统强调色。")
+                Toggle("使用 Riai 的玻璃样式", isOn: $session.usesGlassStyle)
+                Text("为 Grok 的侧栏、菜单和对话框应用 Liquid Glass 风格，跟随系统强调色。")
                     .font(.callout).foregroundStyle(.secondary)
                 Link("查看 Grok 使用规则", destination: URL(string: "https://spacexsi.com/legal/acceptable-use-policy")!)
-            } header: { Text("侧栏外观") }
+            } header: { Text("网页外观") }
             Section("本机数据") {
                 LabeledContent("本次访问记录", value: "\(session.library.recent.count) 条")
                 Button("清空最近访问") { session.library.clearRecent() }

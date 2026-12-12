@@ -52,7 +52,7 @@ struct Benchmarks {
         } else {
             session.start(at: nil)
             browser = try #require(session.view)
-            session.sidebarStyled = mode == "styled"
+            session.usesGlassStyle = mode == "styled"
             window.contentView = NSHostingView(rootView: Workspace(session: session))
         }
         let host = try #require(window.contentView)

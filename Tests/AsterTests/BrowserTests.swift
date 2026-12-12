@@ -63,17 +63,23 @@ struct BrowserTests {
               <aside id="app-sidebar">
                 <button aria-keyshortcuts="Meta+J"><span data-sidebar-item-label>New chat</span></button>
                 <button id="menu" onclick="document.getElementById('actions').hidden=false">Menu</button>
-                <button aria-keyshortcuts="Meta+K" onclick="document.title='Search opened'">Search</button>
               </aside>
-              <main><textarea>draft</textarea><button aria-keyshortcuts="Meta+J">Unrelated</button></main>
-              <button aria-controls="app-sidebar" aria-expanded="true" onclick="
-                const panel = document.getElementById('app-sidebar');
-                panel.hidden = !panel.hidden;
-                if (panel.hidden) this.removeAttribute('aria-controls');
-                else this.setAttribute('aria-controls', 'app-sidebar');
-                this.setAttribute('aria-expanded', String(!panel.hidden));
-                document.title = panel.hidden ? 'Sidebar closed' : 'Sidebar open';
-              "><svg width="16" height="16"><use href="#icon-xs-layout-sidebar-left"/></svg>Sidebar</button>
+              <main>
+                <textarea>draft</textarea>
+                <button aria-keyshortcuts="Meta+J">Unrelated</button>
+                <button aria-keyshortcuts="Meta+B" onclick="document.title='Bold'">Bold</button>
+              </main>
+              <span data-leading-chrome>
+                <span id="toggleWrapper"><button aria-keyshortcuts="Meta+B" aria-controls="app-sidebar" aria-expanded="true" onclick="
+                  const panel = document.getElementById('app-sidebar');
+                  panel.hidden = !panel.hidden;
+                  if (panel.hidden) this.removeAttribute('aria-controls');
+                  else this.setAttribute('aria-controls', 'app-sidebar');
+                  this.setAttribute('aria-expanded', String(!panel.hidden));
+                  document.title = panel.hidden ? 'Sidebar closed' : 'Sidebar open';
+                ">Sidebar</button></span>
+                <button aria-keyshortcuts="Meta+K" onclick="document.title='Search opened'">Search</button>
+              </span>
             </div>
             <div id="actions" role="menu" hidden><button onclick="document.title='Action handled'">Action</button></div>
             <script>
@@ -82,7 +88,7 @@ struct BrowserTests {
             </script>
             """, baseURL: Site.home)
         try await waitFor("web sidebar ready") { session.title == "Sidebar fixture" }
-        #expect(session.sidebarStyled)
+        #expect(session.usesGlassStyle)
         let sidebarStyle = "getComputedStyle(document.getElementById('app-sidebar')).backgroundColor"
         let styled = try await view.evaluateJavaScript(sidebarStyle) as? String
         #expect(styled != nil && styled != "rgb(255, 0, 0)")
@@ -98,12 +104,15 @@ struct BrowserTests {
             })()
             """
         #expect((try await view.evaluateJavaScript(glassApplied)) as? Bool == true)
+        let webToggleWidth = "document.getElementById('toggleWrapper').getBoundingClientRect().width"
+        #expect((try await view.evaluateJavaScript(webToggleWidth)) as? Int == 0)
         #expect((try await view.evaluateJavaScript("document.querySelector('main').offsetLeft")) as? Int == 254)
 
-        session.sidebarStyled = false
+        session.usesGlassStyle = false
+        #expect(((try await view.evaluateJavaScript(webToggleWidth)) as? Double ?? 0) > 0)
         #expect((try await view.evaluateJavaScript(sidebarStyle)) as? String == "rgb(255, 0, 0)")
         #expect((try await view.evaluateJavaScript("getComputedStyle(window.initialSidebar, '::before').content")) as? String == "none")
-        session.sidebarStyled = true
+        session.usesGlassStyle = true
         #expect((try await view.evaluateJavaScript(glassApplied)) as? Bool == true)
         #expect((try await view.evaluateJavaScript(sidebarStyle)) as? String == styled)
         #expect((try await view.evaluateJavaScript("window.initialSidebar === document.getElementById('app-sidebar')")) as? Bool == true)
@@ -115,9 +124,52 @@ struct BrowserTests {
         try await waitFor("original search") { session.title == "Search opened" }
         session.toggleSidebar()
         try await waitFor("original sidebar closes") { session.title == "Sidebar closed" }
+        #expect((try await view.evaluateJavaScript(webToggleWidth)) as? Int == 0)
         session.toggleSidebar()
         try await waitFor("original sidebar opens") { session.title == "Sidebar open" }
         #expect(session.view === view)
+    }
+
+    @Test func glassFollowsPopupRolesAndExcludesOverlaysAndInlineLists() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: defaults)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.loadHTMLString("""
+            <title>Popup fixture</title>
+            <main><div role="listbox"></div></main>
+            <div data-base-ui-portal>
+              <div role="presentation" data-dialog-overlay></div>
+              <div role="dialog"><div role="listbox" data-open></div></div>
+            </div>
+            """, baseURL: Site.home)
+        try await waitFor("popup fixture") { session.title == "Popup fixture" }
+        _ = try await view.evaluateJavaScript("""
+            document.body.insertAdjacentHTML('beforeend', `
+              <div role="menu"><button role="menuitem">Item</button></div>
+              <div role="alertdialog"></div><dialog open></dialog>
+              <div role="tooltip"></div><div popover></div>
+              <div data-base-ui-portal><div role="listbox"></div></div>
+            `);
+            """)
+        let matches = """
+            (() => {
+                const glass = el => getComputedStyle(el).boxShadow !== 'none';
+                const surfaces = document.querySelectorAll(
+                    'dialog,[role=dialog],[role=alertdialog],[role=menu],[role=tooltip],[popover],[data-base-ui-portal] > [role=listbox]'
+                );
+                const containers = document.querySelectorAll(
+                    '[data-base-ui-portal],[data-dialog-overlay],main [role=listbox],[role=dialog] [role=listbox]'
+                );
+                return [...surfaces].every(glass) && ![...containers].some(glass);
+            })()
+            """
+        #expect((try await view.evaluateJavaScript(matches)) as? Bool == true)
+        session.usesGlassStyle = false
+        #expect((try await view.evaluateJavaScript("getComputedStyle(document.querySelector('[role=menu]')).boxShadow")) as? String == "none")
     }
 
     @Test func sidebarStyleAppliesToLateWebElementsAndLeavesDeletionInPlace() async throws {

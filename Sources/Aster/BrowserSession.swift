@@ -23,12 +23,12 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func toggleSidebar() {
-        runSidebarControl(SidebarAppearance.toggle)
+        runSidebarControl(WebAppearance.toggle)
     }
 
     func searchSidebar() {
         focus()
-        runSidebarControl(SidebarAppearance.search)
+        runSidebarControl(WebAppearance.search)
     }
 
     private func runSidebarControl(_ script: String) {
@@ -36,12 +36,12 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    var sidebarStyled: Bool {
+    var usesGlassStyle: Bool {
         didSet {
-            defaults.set(sidebarStyled, forKey: "styleSidebar")
+            defaults.set(usesGlassStyle, forKey: "styleSidebar")
             guard let view else { return }
             configurePageScripts(view.configuration.userContentController)
-            updateSidebarStyle(in: view)
+            updateWebStyle(in: view)
         }
     }
 
@@ -60,7 +60,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         self.dataStore = dataStore
         self.defaults = defaults
         self.library = Library(defaults: defaults)
-        self.sidebarStyled = (defaults.object(forKey: "styleSidebar") as? Bool) ??
+        self.usesGlassStyle = (defaults.object(forKey: "styleSidebar") as? Bool) ??
             (defaults.object(forKey: "useNativeNavigation") as? Bool) ?? true
         super.init()
     }
@@ -91,16 +91,16 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     private func configurePageScripts(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
-        controller.addUserScript(WKUserScript(source: SidebarAppearance.install(enabled: sidebarStyled),
+        controller.addUserScript(WKUserScript(source: WebAppearance.install(enabled: usesGlassStyle),
             injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         controller.addUserScript(WKUserScript(source: Self.pageChrome,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
     }
 
-    private func updateSidebarStyle(in view: WKWebView) {
+    private func updateWebStyle(in view: WKWebView) {
         guard let url = view.url, Site.destination(url) == .web else { return }
-        view.callAsyncJavaScript(SidebarAppearance.setEnabled,
-            arguments: ["enabled": sidebarStyled], in: nil, in: .defaultClient, completionHandler: nil)
+        view.callAsyncJavaScript(WebAppearance.setEnabled,
+            arguments: ["enabled": usesGlassStyle], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     private static let pageChrome = #"""
@@ -256,7 +256,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         guard webView === view else { return }
         committed = true
         readState()
-        updateSidebarStyle(in: webView)
+        updateWebStyle(in: webView)
         refreshWebsiteAccent()
     }
 

@@ -1,28 +1,59 @@
 enum WebAppearance {
-    static let setEnabled = #"""
+    // Use one tinted SVG background for every row. A separate mask per icon
+    // was adding work to WebKit hit testing even over the conversation.
+    static let update = #"""
     if (location.origin === 'https://grok.com') {
         const style = document.getElementById('riai-glass-style');
-        if (style) style.media = enabled ? 'all' : 'not all';
+        const media = enabled ? 'all' : 'not all';
+        if (style && style.media !== media) style.media = media;
+        const root = document.documentElement;
+        if (root && root.style.getPropertyValue('--riai-system-accent') !== color) {
+            const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                <path d="M5 12h-2a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H8l-3 2.5z"
+                    fill="none" stroke="${color}" stroke-width="1.25" stroke-linejoin="round"/>
+            </svg>`;
+            root.style.setProperty('--riai-system-accent', color);
+            root.style.setProperty('--riai-chat-icon', `url("data:image/svg+xml,${encodeURIComponent(icon)}")`);
+        }
     }
     """#
 
-    static func install(enabled: Bool) -> String {
+    static func install(enabled: Bool, accent: String) -> String {
         #"""
         (() => {
+            if (location.origin !== 'https://grok.com') return;
             const installStyle = () => {
-                if (location.origin !== 'https://grok.com' ||
-                    document.getElementById('riai-glass-style') || !document.documentElement) return;
+                if (!document.documentElement || document.getElementById('riai-glass-style')) return;
+                const enabled = \#(enabled);
+                const color = '\#(accent)';
+                const chrome = document.createElement('style');
+                chrome.textContent = `\#(pageChrome)`;
                 const style = document.createElement('style');
                 style.id = 'riai-glass-style';
-                style.media = \#(enabled ? "'all'" : "'not all'");
                 style.textContent = `\#(stylesheet)`;
-                (document.head || document.documentElement).append(style);
+                (document.head || document.documentElement).append(chrome, style);
+                \#(update)
             };
             installStyle();
             document.addEventListener('DOMContentLoaded', installStyle, {once:true});
         })();
         """#
     }
+
+    private static let pageChrome = #"""
+    header [data-testid="conversation-title"] { visibility: hidden !important; }
+    :root[data-desktop-ui] {
+        accent-color: var(--riai-system-accent, AccentColor);
+        --grok-accent: var(--riai-system-accent, AccentColor) !important;
+        --grok-bg-accent-secondary: color-mix(in srgb, var(--grok-accent) 14%, transparent) !important;
+        --grok-bg-accent-secondary-hover: color-mix(in srgb, var(--grok-accent) 18%, transparent) !important;
+        --grok-bg-accent-secondary-active: color-mix(in srgb, var(--grok-accent) 24%, transparent) !important;
+        --grok-border-accent-primary: var(--grok-accent) !important;
+        --grok-border-focus-primary: var(--grok-accent) !important;
+        --grok-text-accent-primary: color-mix(in srgb, var(--grok-accent) 72%, CanvasText) !important;
+        --grok-bg-text-selection: color-mix(in srgb, var(--grok-accent) 25%, transparent) !important;
+    }
+    """#
 
     // Grok removes aria-controls when collapsed, but keeps the keyboard shortcut.
     private static let sidebarToggle = #"button:is([aria-controls="app-sidebar"], [aria-keyshortcuts~="Meta+B"])"#
@@ -36,7 +67,7 @@ enum WebAppearance {
         --riai-control: light-dark(rgb(255 255 255 / 56%), rgb(255 255 255 / 10%));
         --riai-rim: inset 0 1px 1px light-dark(#fffe, #fff3),
             inset 0 0 0 0.5px light-dark(#fff9, #fff2), 0 0 0 0.5px #0001, 0 2px 5px #0000000a;
-        --riai-blur: saturate(160%) blur(24px);
+        --riai-blur: saturate(145%) blur(14px);
         --riai-popup-fill: linear-gradient(135deg, light-dark(#ffffff80, #ffffff0d), transparent 45%),
             light-dark(rgb(245 245 248 / 88%), rgb(39 39 44 / 90%));
         --riai-popup-shadow: inset 0 1px 1px light-dark(#fff, #fff3),
@@ -51,7 +82,8 @@ enum WebAppearance {
         }
     }
 
-    /* The site owns the panel's size, collapse transition and resize handle. */
+    /* The desktop panel sits next to the conversation. Keep the highlights
+       static so scrolling and resizing don't sample a window-height backdrop. */
     :where(aside#app-sidebar) { position: relative; }
     aside#app-sidebar {
         isolation: isolate;
@@ -67,11 +99,9 @@ enum WebAppearance {
         border-radius: 23px;
         background:
             linear-gradient(135deg, light-dark(#ffffff8c, #ffffff10), transparent 28%, transparent 78%, #ffffff0a),
-            radial-gradient(ellipse 135% 45% at 5% 0%, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent),
-            radial-gradient(ellipse 140% 55% at 90% 105%, color-mix(in srgb, var(--riai-accent) 6%, transparent), transparent),
+            linear-gradient(165deg, color-mix(in srgb, var(--riai-accent) 9%, transparent),
+                transparent 36%, transparent 69%, color-mix(in srgb, var(--riai-accent) 6%, transparent)),
             light-dark(rgb(231 232 237 / 78%), rgb(46 46 51 / 80%));
-        -webkit-backdrop-filter: var(--riai-blur);
-        backdrop-filter: var(--riai-blur);
         box-shadow: inset 0 1px 1px light-dark(#fff, #ffffff38),
             inset 0 0 0 1px light-dark(#ffffff80, #ffffff12),
             0 0 0 0.5px light-dark(#0002, #0006), 0 3px 12px light-dark(#16192312, #0004);
@@ -87,7 +117,6 @@ enum WebAppearance {
        wrapper too, so the remaining search control occupies a single circle. */
     [data-app-shell] [data-leading-chrome] \#(sidebarToggle),
     [data-app-shell] [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child) {
-        --riai-toolbar-toggle: hidden;
         display: none !important;
     }
     [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts~="Meta+K"]),
@@ -133,13 +162,12 @@ enum WebAppearance {
         content: '';
         flex: 0 0 18px;
         height: 16px;
-        background: var(--riai-accent);
-        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 12h-2a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H8l-3 2.5z' fill='none' stroke='black' stroke-width='1.25' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+        background: var(--riai-chat-icon) center / contain no-repeat;
     }
 
     /* Keep Grok's row elements, including their trailing menu targets. */
     #app-sidebar [data-scroll-fade-viewport] button:has([data-sidebar-item-label]),
-    #app-sidebar div:has(> button:is([draggable], [data-project-row])),
+    #app-sidebar [data-scroll-fade-viewport] div:has(> button:is([draggable], [data-project-row])),
     #app-sidebar :is([data-account-trigger], [data-icon-button]) {
         border-radius: 999px !important;
     }
@@ -157,7 +185,7 @@ enum WebAppearance {
         background-color: light-dark(#ffffffdf, #ffffff38) !important;
     }
     #app-sidebar button:is([draggable], [data-project-row]):is([aria-current="page"], [aria-current="true"], [data-selected="true"]),
-    #app-sidebar div:has(> button:is([draggable], [data-project-row])):has([aria-haspopup="menu"][aria-expanded="true"]) {
+    #app-sidebar [data-scroll-fade-viewport] div:has(> button:is([draggable], [data-project-row])):has([aria-haspopup="menu"][aria-expanded="true"]) {
         background-color: color-mix(in srgb, var(--riai-accent) 18%, transparent) !important;
         box-shadow: inset 0 1px 1px light-dark(#ffffff8c, #ffffff26);
     }
@@ -217,12 +245,37 @@ enum WebAppearance {
     [role="menu"] [role^="menuitem"]:is(:hover, [data-highlighted]):not([aria-disabled="true"], :disabled) {
         background-color: color-mix(in srgb, var(--riai-accent) 15%, transparent) !important;
     }
+
+    /* Keep Grok's transition durations and geometry. In particular, zero
+       duration when dragging the divider must stay zero. */
+    @media (prefers-reduced-motion: no-preference) {
+        #app-sidebar, #app-sidebar > div:first-child:has(> header) {
+            transition-timing-function: cubic-bezier(.28, .72, .26, 1) !important;
+        }
+        :where(#app-sidebar button, [data-leading-chrome] button, [role="menu"] [role^="menuitem"]) {
+            transition: background-color 105ms ease-out;
+        }
+        :where([role="menu"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [popover]) {
+            transition: opacity 130ms ease-out;
+        }
+        @starting-style {
+            :where([role="menu"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [popover]) {
+                opacity: 0;
+            }
+        }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        #app-sidebar, #app-sidebar > div:first-child:has(> header) {
+            transition-duration: 0s !important;
+        }
+    }
     """#
 
     private static let shellControl = #"""
     if (location.origin !== 'https://grok.com') return;
-    const panel = document.querySelector('aside#app-sidebar');
+    const panel = document.getElementById('app-sidebar');
     const shell = panel?.closest('[data-app-shell]') ?? document.querySelector('[data-app-shell]') ?? document;
+    const chrome = shell.querySelector('[data-leading-chrome]');
     const enabled = button => !button.matches(':disabled,[aria-disabled=true]') &&
         !button.closest('[inert],[aria-hidden=true]');
     const available = button => enabled(button) && button.getClientRects().length &&
@@ -231,21 +284,37 @@ enum WebAppearance {
 
     static let toggle = shellControl + #"""
 
-    const controls = [...shell.querySelectorAll(
-        'button[aria-controls="app-sidebar"],[data-leading-chrome] \#(sidebarToggle),' +
-        'button[aria-expanded]:has(use[href$="-layout-sidebar-left"])'
-    )];
-    const control = controls.find(available) ?? controls.find(button =>
-        enabled(button) && getComputedStyle(button).getPropertyValue('--riai-toolbar-toggle').trim() === 'hidden'
+    const primary = chrome?.querySelector('\#(sidebarToggle)');
+    if (primary && enabled(primary) &&
+        (document.getElementById('riai-glass-style')?.media === 'all' || available(primary))) {
+        primary.click();
+        return;
+    }
+    const fallback = shell.querySelectorAll(
+        'button[aria-controls="app-sidebar"],button[aria-expanded]:has(use[href$="-layout-sidebar-left"])'
     );
-    control?.click();
+    [...fallback].find(available)?.click();
     """#
 
     static let search = shellControl + #"""
 
-    const control = [...shell.querySelectorAll(
-        'button[aria-keyshortcuts="Meta+K"],button:has(use[href$="-search"],use[href$="-magnifying-glass"])'
-    )].find(available);
-    control?.click();
+    const primary = chrome?.querySelector('button[aria-keyshortcuts~="Meta+K"]');
+    if (primary && available(primary)) {
+        primary.click();
+        return;
+    }
+    const fallback = shell.querySelectorAll(
+        'button[aria-keyshortcuts~="Meta+K"],button:has(use[href$="-search"],use[href$="-magnifying-glass"])'
+    );
+    [...fallback].find(available)?.click();
+    """#
+
+    static let newChat = #"""
+    if (location.origin !== 'https://grok.com') return;
+    const button = document.querySelector('aside#app-sidebar button[aria-keyshortcuts~="Meta+J"]');
+    if (!button) return false;
+    if (button.matches(':disabled,[aria-disabled=true]') || button.closest('[inert]')) return;
+    button.click();
+    return true;
     """#
 }

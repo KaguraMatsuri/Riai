@@ -41,7 +41,23 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
     private(set) var blockedLoginHost: String?
     var canToggleSidebar: Bool {
-        !clearing && !loading && failure == nil && blockedLoginHost == nil && url.map(Site.destination) == .web
+        committed && !clearing && failure == nil && blockedLoginHost == nil && url.map(Site.destination) == .web
+    }
+
+    func newChat() {
+        guard canToggleSidebar, let view, let source = view.url, source == url else {
+            navigate(Site.home)
+            return
+        }
+        // Prefer Grok's own SPA action. A missing control is safe to fall back
+        // from, but a navigation that interrupted the callback may have succeeded.
+        view.callAsyncJavaScript(WebAppearance.newChat, arguments: [:], in: nil, in: .defaultClient) {
+            [weak self, weak view] result in
+            guard case .success(let clicked) = result, clicked as? Bool == false,
+                  let self, let view, self.view === view, self.canToggleSidebar,
+                  view.url == source else { return }
+            self.navigate(Site.home)
+        }
     }
 
     func toggleSidebar() {
@@ -60,20 +76,24 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     var usesGlassStyle: Bool {
         didSet {
+            guard usesGlassStyle != oldValue else { return }
             defaults.set(usesGlassStyle, forKey: "styleSidebar")
             guard let view else { return }
             configurePageScripts(view.configuration.userContentController)
-            updateWebStyle(in: view)
+            refreshWebsiteAccent(force: true)
         }
     }
 
     @ObservationIgnored private let dataStore: WKWebsiteDataStore
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
-    @ObservationIgnored private var settle: Task<Void, Never>?
+    @ObservationIgnored private var updateQueued = false
+    @ObservationIgnored private var pendingTitle: Task<Void, Never>?
+    @ObservationIgnored private var lastPageTitle: String?
+    @ObservationIgnored private var appliedAccent = "#007aff"
     @ObservationIgnored private var popup: NSWindow?
     @ObservationIgnored private var popupClose: NSObjectProtocol?
     @ObservationIgnored private var signingIn: Set<ObjectIdentifier> = []
-    @ObservationIgnored private var committed = false
+    private var committed = false
     @ObservationIgnored private var lastCommitted: URL?
     @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
     private static let trace = OSSignposter(subsystem: "local.matsuri.Aster", category: "Navigation")
@@ -105,6 +125,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        appliedAccent = websiteAccent(in: NSApplication.shared.effectiveAppearance)
         configurePageScripts(configuration.userContentController)
         let browser = WKWebView(frame: .zero, configuration: configuration)
         browser.allowsBackForwardNavigationGestures = true
@@ -116,65 +137,61 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         #endif
         view = browser
         func observe<Value>(_ path: KeyPath<WKWebView, Value>) -> NSKeyValueObservation {
-            browser.observe(path, options: [.new]) { [weak self] _, _ in
-                Task { @MainActor in self?.readState() }
+            browser.observe(path, options: []) { [weak self] _, _ in
+                // WebKit delivers its view notifications on the main thread.
+                MainActor.assumeIsolated { self?.scheduleRead() }
             }
         }
         observations = [observe(\.url), observe(\.title), observe(\.canGoBack), observe(\.canGoForward), observe(\.isLoading)]
         if let destination { navigate(destination) }
     }
 
+    private func scheduleRead() {
+        guard !updateQueued else { return }
+        updateQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.updateQueued else { return }
+            self.readState()
+        }
+    }
+
     private func configurePageScripts(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
-        controller.addUserScript(WKUserScript(source: WebAppearance.install(enabled: usesGlassStyle),
-            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
-        controller.addUserScript(WKUserScript(source: Self.pageChrome,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        let script = WebAppearance.install(enabled: usesGlassStyle, accent: appliedAccent)
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+            forMainFrameOnly: true, in: .defaultClient))
     }
 
-    private func updateWebStyle(in view: WKWebView) {
-        guard let url = view.url, Site.destination(url) == .web else { return }
-        view.callAsyncJavaScript(WebAppearance.setEnabled,
-            arguments: ["enabled": usesGlassStyle], in: nil, in: .defaultClient, completionHandler: nil)
-    }
-
-    private static let pageChrome = #"""
-    if (location.origin === 'https://grok.com') {
-        const style = document.createElement('style');
-        style.textContent = `
-            header [data-testid="conversation-title"] { visibility: hidden !important; }
-            :root[data-desktop-ui] {
-                accent-color: var(--riai-system-accent, AccentColor);
-                --grok-accent: var(--riai-system-accent, AccentColor) !important;
-                --grok-bg-accent-secondary: color-mix(in srgb, var(--grok-accent) 14%, transparent) !important;
-                --grok-bg-accent-secondary-hover: color-mix(in srgb, var(--grok-accent) 18%, transparent) !important;
-                --grok-bg-accent-secondary-active: color-mix(in srgb, var(--grok-accent) 24%, transparent) !important;
-                --grok-border-accent-primary: var(--grok-accent) !important;
-                --grok-border-focus-primary: var(--grok-accent) !important;
-                --grok-text-accent-primary: color-mix(in srgb, var(--grok-accent) 72%, CanvasText) !important;
-                --grok-bg-text-selection: color-mix(in srgb, var(--grok-accent) 25%, transparent) !important;
-            }
-        `;
-        document.head.append(style);
-    }
-    """#
-
-    func refreshWebsiteAccent() {
-        guard let view, let url = view.url, Site.destination(url) == .web else { return }
+    private func websiteAccent(in appearance: NSAppearance) -> String {
         var color: NSColor?
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+        appearance.performAsCurrentDrawingAppearance {
             color = NSColor.controlAccentColor.usingColorSpace(.sRGB)
         }
-        guard let color else { return }
+        guard let color else { return "#007aff" }
         let rgb = [color.redComponent, color.greenComponent, color.blueComponent]
-            .map { String(Int(($0 * 255).rounded())) }.joined(separator: " ")
-        view.callAsyncJavaScript(
-            "if (location.origin === 'https://grok.com') document.documentElement?.style.setProperty('--riai-system-accent', color)",
-            arguments: ["color": "rgb(\(rgb))"], in: nil, in: .defaultClient, completionHandler: nil)
+            .map { String(Int(($0 * 255).rounded())) }.joined(separator: ",")
+        return "rgb(\(rgb))"
+    }
+
+    func refreshWebsiteAccent(force: Bool = false) {
+        guard let view else { return }
+        let accent = websiteAccent(in: view.effectiveAppearance)
+        if appliedAccent != accent {
+            appliedAccent = accent
+            configurePageScripts(view.configuration.userContentController)
+        } else if !force {
+            return
+        }
+        guard committed, let url = view.url, Site.destination(url) == .web else { return }
+        view.callAsyncJavaScript(WebAppearance.update,
+            arguments: ["enabled": usesGlassStyle, "color": accent], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func shutDown() {
-        settle?.cancel()
+        updateQueued = false
+        pendingTitle?.cancel()
+        pendingTitle = nil
+        lastPageTitle = nil
         closePopup()
         signingIn.removeAll()
         blockedLoginHost = nil
@@ -244,32 +261,47 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         return nil
     }
 
-    private func readState() {
+    private func readState(waitForTitle: Bool = true) {
+        updateQueued = false
         guard let view else { return }
+        pendingTitle?.cancel()
+        pendingTitle = nil
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
         loading = view.isLoading
-        if url != view.url { current = nil }
         url = view.url
         guard let url, Site.destination(url) == .web else {
-            showsSignInTitle = true
+            current = nil
+            showsSignInTitle = url != nil
             if let url, Site.destination(url) == .account { library.clearRecent() }
             return
         }
-        guard committed, !loading, failure == nil else { return }
-        // Give the SPA time to update title and URL together. Coalesce state changes.
-        settle?.cancel()
-        settle = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(65))
-            guard !Task.isCancelled, let self, let view = self.view, !view.isLoading,
-                  view.url == url, self.committed, self.failure == nil else { return }
-            let name = Site.title(view.title)
-            self.showsSignInTitle = false
-            self.pageTitle = name.isEmpty ? "Grok" : name
-            self.current = SidebarLink(url, name)
-            if let current = self.current { self.library.visit(current) }
-            self.lastCommitted = url
+        guard committed, failure == nil else {
+            if url != lastCommitted { current = nil }
+            return
         }
+        let title = view.title
+        guard url != lastCommitted || title != lastPageTitle || showsSignInTitle ||
+            (current == nil && Site.item(url) != nil) else { return }
+        // A same-document pushState can precede document.title. Only wait for
+        // this ambiguous case, including two conversations with the same name.
+        if waitForTitle, let previous = lastCommitted, previous.path != url.path,
+           title != nil, title == lastPageTitle {
+            current = nil
+            pendingTitle = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+                guard let self, self.view?.url == url else { return }
+                self.readState(waitForTitle: false)
+            }
+            return
+        }
+        let name = Site.title(title)
+        showsSignInTitle = false
+        pageTitle = name.isEmpty ? "Grok" : name
+        current = SidebarLink(url, name)
+        if let current { library.visit(current) }
+        lastCommitted = url
+        lastPageTitle = title
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -277,9 +309,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         blockedLoginHost = nil
         finishInterval()
         pageInterval = Self.trace.beginInterval("Page navigation")
+        pendingTitle?.cancel()
         committed = false
         pageFailure = nil
-        settle?.cancel()
     }
 
     private func finishInterval() {
@@ -293,8 +325,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         guard webView === view else { return }
         committed = true
         readState()
-        updateWebStyle(in: webView)
-        refreshWebsiteAccent()
+        refreshWebsiteAccent(force: true)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -27,7 +27,7 @@ struct AsterApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button(language.text(.newChat)) { present(); session.navigate(Site.home) }
+                Button(language.text(.newChat)) { present(); session.newChat() }
                     .keyboardShortcut("n")
             }
             CommandMenu(language.text(.browse)) {
@@ -70,7 +70,7 @@ struct AsterApp: App {
         }
         MenuBarExtra("Riai", systemImage: "asterisk", isInserted: $menuBar) {
             Button(language.text(.showApp)) { present() }
-            Button(language.text(.newChat)) { present(); session.navigate(Site.home) }
+            Button(language.text(.newChat)) { present(); session.newChat() }
             Divider()
             SettingsLink { Text(language.text(.settings)) }
             Button(language.text(.quit)) { NSApp.terminate(nil) }
@@ -145,20 +145,10 @@ struct Workspace: View {
                     .disabled(!session.canGoForward)
             }
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 7) {
-                    if session.loading { ProgressView().controlSize(.small) }
-                    Text(session.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .frame(maxWidth: 360)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-                .help(session.title)
+                PageTitle(session: session)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button(language.text(.newChat), systemImage: "square.and.pencil") { session.navigate(Site.home) }
+                Button(language.text(.newChat), systemImage: "square.and.pencil", action: session.newChat)
                     .help(language.text(.newChat) + "  ⌘N")
                 let saved = session.library.favorites.contains { $0.id == session.current?.id }
                 Button(language.text(saved ? .removeFavorite : .addFavorite), systemImage: saved ? "star.fill" : "star") {
@@ -174,11 +164,7 @@ struct Workspace: View {
         .navigationTitle("")
         .frame(minWidth: 810, minHeight: 525)
         .background { TitleBarDoubleClick() }
-        .task {
-            await Task.yield()
-            session.start()
-            session.refreshWebsiteAccent()
-        }
+        .task { session.start() }
         .onChange(of: colorScheme, initial: true) { _, _ in
             setStandardDockIcon()
             session.refreshWebsiteAccent()
@@ -203,6 +189,29 @@ struct Workspace: View {
         let dark = bundle.url(forResource: basename + "-dark", withExtension: "icns")
         let iconURL = colorScheme == .dark ? (dark ?? light) : light
         if let icon = NSImage(contentsOf: iconURL) { NSApp.applicationIconImage = icon }
+    }
+}
+
+private struct PageTitle: View {
+    let session: BrowserSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Text(session.title)
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: 360)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 4)
+            .overlay(alignment: .leading) {
+                if session.loading {
+                    ProgressView().controlSize(.mini).padding(.leading, 4)
+                }
+            }
+            .contentTransition(reduceMotion ? .identity : .opacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: session.title)
+            .help(session.title)
     }
 }
 

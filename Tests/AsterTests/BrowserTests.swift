@@ -35,6 +35,20 @@ struct BrowserTests {
         _ = try await view.evaluateJavaScript("history.pushState({}, '', '/c/abcdef');document.title='Renamed - Grok';void 0")
         try await waitFor("client-side navigation") { session.current?.title == "Renamed" }
         #expect(session.library.recent.count == 1)
+        _ = try await view.evaluateJavaScript("history.pushState({}, '', '/c/second')")
+        try await waitFor("same name on a new route") { session.current?.url.lastPathComponent == "second" }
+        #expect(session.current?.title == "Renamed")
+        _ = try await view.evaluateJavaScript("""
+            history.pushState({}, '', '/c/third1');
+            setTimeout(() => { document.title = 'Third - Grok' }, 15);
+            void 0
+            """)
+        try await waitFor("title after route change") { session.current?.title == "Third" }
+        #expect(session.current?.url.lastPathComponent == "third1")
+        #expect(session.library.recent.map(\.title) == ["Third", "Renamed", "Renamed"])
+        _ = try await view.evaluateJavaScript("history.replaceState({}, '', '/c/third1#anchor')")
+        try await waitFor("same conversation") { session.url?.fragment == "anchor" }
+        #expect(session.current?.title == "Third")
         #expect(session.view === view)
         session.webViewWebContentProcessDidTerminate(view)
         #expect(session.failure != nil)
@@ -62,12 +76,14 @@ struct BrowserTests {
             </style>
             <div data-app-shell>
               <aside id="app-sidebar">
-                <button aria-keyshortcuts="Meta+J"><span data-sidebar-item-label>New chat</span></button>
+                <button aria-keyshortcuts="Meta+J" onclick="document.title='New chat '+(++window.chats)">
+                  <span data-sidebar-item-label>New chat</span>
+                </button>
                 <button id="menu" onclick="document.getElementById('actions').hidden=false">Menu</button>
               </aside>
               <main>
                 <textarea>draft</textarea>
-                <button aria-keyshortcuts="Meta+J">Unrelated</button>
+                <button aria-keyshortcuts="Meta+J" onclick="document.title='Wrong button'">Unrelated</button>
                 <button aria-keyshortcuts="Meta+B" onclick="document.title='Bold'">Bold</button>
               </main>
               <span data-leading-chrome>
@@ -84,6 +100,7 @@ struct BrowserTests {
             </div>
             <div id="actions" role="menu" hidden><button onclick="document.title='Action handled'">Action</button></div>
             <script>
+              window.chats = 0;
               window.initialSidebar = document.getElementById('app-sidebar');
               window.initialSidebarColor = getComputedStyle(window.initialSidebar).backgroundColor;
             </script>
@@ -129,6 +146,13 @@ struct BrowserTests {
         #expect((try await view.evaluateJavaScript(webToggleWidth)) as? Int == 0)
         session.toggleSidebar()
         try await waitFor("original sidebar opens") { session.title == "Sidebar open" }
+        session.newChat()
+        try await waitFor("new chat without reloading") { session.title == "New chat 1" }
+        #expect((try await view.evaluateJavaScript("window.initialSidebar === document.getElementById('app-sidebar')")) as? Bool == true)
+        #expect((try await view.evaluateJavaScript("document.querySelector('textarea').value")) as? String == "draft")
+        session.usesGlassStyle = false
+        session.newChat()
+        try await waitFor("new chat with no styling") { session.title == "New chat 2" }
         #expect(session.view === view)
     }
 
@@ -172,6 +196,44 @@ struct BrowserTests {
         #expect((try await view.evaluateJavaScript(matches)) as? Bool == true)
         session.usesGlassStyle = false
         #expect((try await view.evaluateJavaScript("getComputedStyle(document.querySelector('[role=menu]')).boxShadow")) as? String == "none")
+    }
+
+    @Test func tintedChatRowsStayInsideTheSidebarDuringResize() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: defaults)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.loadHTMLString("""
+            <title>Resize</title>
+            <style>body{margin:0;display:flex}aside{width:254px}main{flex:1}</style>
+            <aside id="app-sidebar"><div data-scroll-fade-viewport>
+              <button draggable="true"><span data-sidebar-item-label>Chat</span></button>
+              <button draggable="true"><svg></svg>Project</button>
+            </div></aside>
+            <main><button draggable="true">Outside</button><textarea>中文 draft</textarea></main>
+            """, baseURL: Site.home)
+        try await waitFor("resize fixture") { session.title == "Resize" && !view.isLoading }
+        for width in [1260, 810, 1440] {
+            view.frame = NSRect(x: 0, y: 0, width: width, height: 720)
+            let valid = try await view.callAsyncJavaScript(#"""
+                const [chat, project, outside] = document.querySelectorAll('button');
+                const icon = el => getComputedStyle(el, '::before').backgroundImage;
+                const image = new Image();
+                image.src = icon(chat).slice(5, -2);
+                await image.decode();
+                const color = document.documentElement.style.getPropertyValue('--riai-system-accent');
+                return image.naturalWidth > 0 && color.length > 0 &&
+                    decodeURIComponent(image.src).includes(color) &&
+                    icon(project) === 'none' && icon(outside) === 'none' &&
+                    document.querySelector('main').offsetLeft === 254 &&
+                    document.querySelector('textarea').value === '中文 draft';
+                """#, arguments: [:], in: nil, contentWorld: .defaultClient)
+            #expect(valid as? Bool == true)
+        }
     }
 
     @Test func sidebarStyleAppliesToLateWebElementsAndLeavesDeletionInPlace() async throws {

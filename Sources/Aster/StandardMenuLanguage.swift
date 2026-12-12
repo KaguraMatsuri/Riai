@@ -68,7 +68,10 @@ final class StandardMenuLanguage: NSObject {
             selection = language
             loadLabels()
         }
-        if !observing {
+        if observing && language == .automatic {
+            NotificationCenter.default.removeObserver(self)
+            observing = false
+        } else if !observing && language != .automatic {
             observing = true
             let center = NotificationCenter.default
             for name in [NSMenu.didAddItemNotification, NSMenu.didChangeItemNotification,
@@ -105,7 +108,7 @@ final class StandardMenuLanguage: NSObject {
     }
 
     @objc private func menuChanged(_ note: Notification) {
-        guard !applying, selection != .automatic,
+        guard !applying, !queued, selection != .automatic,
               let menu = note.object as? NSMenu, let main = NSApp.mainMenu else { return }
         var root = menu
         while let parent = root.supermenu { root = parent }
@@ -128,11 +131,12 @@ final class StandardMenuLanguage: NSObject {
     }
 
     private func applyTitle(_ item: NSMenuItem) {
-        let source = sourceTitle(item)
+        let existing = changes.object(forKey: item)
+        let source = existing.flatMap { item.title == $0.translated ? $0.original : nil } ?? item.title
         let title = replacements[source] ?? source
         if title == source {
-            changes.removeObject(forKey: item)
-        } else {
+            if existing != nil { changes.removeObject(forKey: item) }
+        } else if existing?.translated != title || existing?.original != source {
             changes.setObject(TitleChange(original: source, translated: title), forKey: item)
         }
         // The menu bar draws the submenu's title. The containing item also has its own label.

@@ -3,6 +3,20 @@ import Testing
 @testable import Aster
 
 struct WindowZoomTests {
+    @Test func reversingDuringAnimationKeepsTheOriginalFrame() {
+        var zoom = WindowZoom()
+        let visible = NSRect(x: 0, y: 40, width: 1728, height: 1030)
+        let normal = NSRect(x: 54, y: 100, width: 1260, height: 830)
+        let midway = visible.insetBy(dx: 70, dy: 30)
+        #expect(zoom.nextFrame(current: normal, visible: visible, animated: true) == visible)
+        let first = zoom.animationID
+        #expect(zoom.nextFrame(current: midway, visible: visible, animated: true) == normal)
+        zoom.finish(first)
+        #expect(zoom.nextFrame(current: midway, visible: visible, animated: true) == visible)
+        zoom.finish(zoom.animationID)
+        #expect(zoom.nextFrame(current: visible, visible: visible) == normal)
+    }
+
     @Test func restoresOnSameDisplayAndTracksManualMoves() {
         var zoom = WindowZoom()
         let visible = NSRect(x: -1920, y: 52, width: 1920, height: 1000)

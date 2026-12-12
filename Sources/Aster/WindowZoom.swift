@@ -2,8 +2,23 @@ import SwiftUI
 
 struct WindowZoom {
     private var saved: (normal: NSRect, maximized: NSRect)?
+    private var target: NSRect?
+    private(set) var animationID = 0
 
-    mutating func nextFrame(current: NSRect, visible: NSRect) -> NSRect {
+    mutating func nextFrame(current: NSRect, visible: NSRect, animated: Bool = false) -> NSRect {
+        // Reverse from the pending destination. The in-between frame must
+        // never replace the original size, even if completions arrive late.
+        let frame = destination(current: target ?? current, visible: visible)
+        animationID += 1
+        target = animated ? frame : nil
+        return frame
+    }
+
+    mutating func finish(_ id: Int) {
+        if id == animationID { target = nil }
+    }
+
+    private mutating func destination(current: NSRect, visible: NSRect) -> NSRect {
         let close: (NSRect, NSRect) -> Bool = { a, b in
             abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 &&
             abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
@@ -53,6 +68,7 @@ struct TitleBarDoubleClick: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             consumedDown = false
+            zoom.finish(zoom.animationID)
         }
 
         func handle(_ event: NSEvent) -> Bool {
@@ -65,9 +81,22 @@ struct TitleBarDoubleClick: NSViewRepresentable {
             guard event.type == .leftMouseDown, event.clickCount > 0, event.clickCount.isMultiple(of: 2),
                   !window.styleMask.contains(.fullScreen), window.attachedSheet == nil,
                   let screen = window.screen, isTitleBar(event.locationInWindow, in: window) else { return false }
-            let frame = zoom.nextFrame(current: window.frame, visible: screen.visibleFrame)
             consumedDown = true
-            window.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            let animated = window.isVisible && window.occlusionState.contains(.visible)
+                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let frame = zoom.nextFrame(current: window.frame, visible: screen.visibleFrame, animated: animated)
+            guard animated else {
+                window.setFrame(frame, display: true)
+                return true
+            }
+            let id = zoom.animationID
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.74, 0.24, 1)
+                window.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor in self?.zoom.finish(id) }
+            }
             return true
         }
 

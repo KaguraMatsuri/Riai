@@ -104,7 +104,15 @@ struct BrowserTests {
                 <button data-account-trigger>Private account name</button>
             </aside></div>
             <section><div role="main"><textarea>draft</textarea><button>Not a row</button></div></section>
-            <span><button aria-controls="app-sidebar">Sidebar</button></span>
+            <span><button id="sidebar-toggle" aria-controls="app-sidebar" aria-expanded="true" onclick="
+                const panel = document.querySelector('#app-sidebar');
+                panel.hidden = !panel.hidden;
+                panel.toggleAttribute('inert', panel.hidden);
+                if (panel.hidden) this.removeAttribute('aria-controls');
+                else this.setAttribute('aria-controls', 'app-sidebar');
+                this.setAttribute('aria-expanded', String(!panel.hidden));
+                document.title = panel.hidden ? 'Web sidebar closed' : 'Web sidebar open';
+            "><svg width="12" height="12"><use href="#fixture-layout-sidebar-left"></use></svg>Sidebar</button></span>
         </div>
         """, baseURL: Site.home)
         try await waitFor("Grok sidebar") { session.showsSidebar }
@@ -113,7 +121,7 @@ struct BrowserTests {
         let geometry = """
         [getComputedStyle(document.querySelector('#app-sidebar')).visibility,
          document.querySelector('section').offsetLeft,
-         document.querySelector('[aria-controls=app-sidebar]').offsetWidth].join(',')
+         document.querySelector('#sidebar-toggle').offsetWidth].join(',')
         """
         let native = try await view.evaluateJavaScript(geometry)
         #expect(native as? String == "hidden,0,0")
@@ -121,15 +129,25 @@ struct BrowserTests {
         try await waitFor("group button") { session.library.loaded.first(where: { $0.kind == .group })?.expanded == false }
         session.activate(try #require(session.library.loaded.first(where: { $0.kind == .chat })))
         try await waitFor("chat button") { session.title == "Opened" }
-        session.sidebarCollapsed = true
+        session.toggleSidebar()
         #expect(!session.showsSidebar)
         let collapsed = try await view.evaluateJavaScript(geometry)
         #expect(collapsed as? String == "hidden,0,0")
-        session.sidebarCollapsed = false
+        session.toggleSidebar()
+        #expect(session.showsSidebar)
         session.showWebsite()
         #expect(!session.showsSidebar)
         let original = try await view.evaluateJavaScript(geometry)
         #expect((original as? String)?.hasPrefix("visible,254,") == true)
+        #expect(session.canToggleSidebar)
+        session.toggleSidebar()
+        try await waitFor("web sidebar closed") { session.title == "Web sidebar closed" }
+        let websiteCollapsed = try await view.evaluateJavaScript(geometry)
+        #expect((websiteCollapsed as? String)?.hasPrefix("visible,0,") == true)
+        #expect(session.websiteOnly)
+        session.toggleSidebar()
+        try await waitFor("web sidebar opened") { session.title == "Web sidebar open" }
+        #expect(!session.showsSidebar)
         session.websiteOnly = false
         try await waitFor("native restoration") { session.showsSidebar }
         _ = try await view.evaluateJavaScript("document.querySelector('aside').replaceWith(document.createElement('nav'));void 0")

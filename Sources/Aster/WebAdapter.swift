@@ -41,6 +41,11 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         }
     }
 
+    func toggleWebsiteSidebar(in view: WKWebView) {
+        guard let url = view.url, Site.destination(url) == .web else { return }
+        view.callAsyncJavaScript(Self.toggleSidebar, arguments: [:], in: nil, in: Self.world, completionHandler: nil)
+    }
+
     func stop() {
         guard let key = ticket else { return }
         ticket = nil
@@ -91,14 +96,37 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         return result
     }
 
+    private static let findSidebarToggle = #"""
+    function findSidebarToggle(panel) {
+        if (!panel) return;
+        const shell = panel.closest('[data-app-shell]') || document;
+        const available = button => !button.matches(':disabled,[aria-disabled=true]') &&
+            !button.closest('[inert],[aria-hidden=true]') && button.getClientRects().length &&
+            getComputedStyle(button).visibility === 'visible';
+        return [...shell.querySelectorAll('button[aria-controls="app-sidebar"]')].find(available) ??
+            [...shell.querySelectorAll('button[aria-expanded]:has(use[href$="-layout-sidebar-left"])')].find(available);
+    }
+    """#
+
+    private static let toggleSidebar = findSidebarToggle + #"""
+
+    if (location.origin !== 'https://grok.com' || self !== top) return;
+    const toggle = findSidebarToggle(document.querySelector('aside#app-sidebar'));
+    if (toggle) {
+        globalThis.asterNavigation?.skipAutoExpand();
+        toggle.click();
+    }
+    """#
+
     // Only inspect the navigation panel. A click from Swift resolves to an existing
     // button in this document, never to an arbitrary selector or a private API.
-    static let install = #"""
+    static let install = findSidebarToggle + #"""
+
     if (location.origin !== 'https://grok.com' || self !== top) return;
     globalThis.asterNavigation?.dispose();
     const ids = new WeakMap();
     let controls = new Map(), counter = 0, last, root, panel, main, style, observer, parentObserver;
-    let disposed = false, timer, expanded = false;
+    let disposed = false, timer, skipAutoExpand = false;
     const send = rows => {
         const next = JSON.stringify(rows);
         if (last === next) return;
@@ -172,7 +200,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         delete globalThis.asterNavigation;
     }
     function disposePage() { send([]); dispose(); }
-    globalThis.asterNavigation = {dispose,activate};
+    globalThis.asterNavigation = {dispose,activate,skipAutoExpand: () => { skipAutoExpand = true; }};
     function schedule() {
         if (disposed || timer) return;
         timer = setTimeout(() => { timer = null; refresh(); }, 100);
@@ -201,10 +229,13 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         // Grok unmounts its rows while collapsed. Expand once using the site's own
         // sidebar control. Never expand groups, paginate, or activate account actions.
         if (target && (target.hasAttribute('inert') || target.getAttribute('aria-hidden')==='true')) {
-            if (!expanded && !document.hidden && innerWidth >= 840) {
-                const toggle = [...document.querySelectorAll('button[aria-expanded=false]')].find(
-                    b=>b.getAttribute('aria-controls')==='app-sidebar' || b.querySelector('use[href$="-layout-sidebar-left"]'));
-                if (toggle && !toggle.disabled) { expanded = true; toggle.click(); schedule(); }
+            if (!skipAutoExpand && !document.hidden && innerWidth >= 840) {
+                const toggle = findSidebarToggle(target);
+                if (toggle?.getAttribute('aria-expanded') === 'false') {
+                    skipAutoExpand = true;
+                    toggle.click();
+                    schedule();
+                }
             }
             return false;
         }

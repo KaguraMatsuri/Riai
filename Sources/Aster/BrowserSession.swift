@@ -23,6 +23,19 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     var sidebarCollapsed = false
     var canPresentSidebar: Bool { enhanced && !websiteOnly && !library.loaded.isEmpty }
     var showsSidebar: Bool { canPresentSidebar && !sidebarCollapsed }
+    var canToggleSidebar: Bool {
+        canPresentSidebar || (!clearing && !loading && failure == nil && blockedLoginHost == nil &&
+                              url.map(Site.destination) == .web)
+    }
+
+    func toggleSidebar() {
+        guard canToggleSidebar else { return }
+        if canPresentSidebar {
+            sidebarCollapsed.toggle()
+        } else if let view {
+            adapter.toggleWebsiteSidebar(in: view)
+        }
+    }
 
     func activate(_ row: NavigationRow) {
         guard canPresentSidebar, library.loaded.contains(row) else { return }

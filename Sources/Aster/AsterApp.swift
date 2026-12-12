@@ -49,9 +49,9 @@ struct AsterApp: App {
                 Button("前进") { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
                 Button("重新载入") { session.retry() }.keyboardShortcut("r")
                 Divider()
-                Button(session.sidebarCollapsed ? "显示侧栏" : "隐藏侧栏") {
-                    session.sidebarCollapsed.toggle()
-                }.keyboardShortcut("s", modifiers: [.command, .control]).disabled(!session.canPresentSidebar)
+                Button("显示或隐藏侧栏", action: session.toggleSidebar)
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                    .disabled(!session.canToggleSidebar)
                 Button(session.websiteOnly ? "恢复原生侧栏" : "使用网页侧栏") {
                     session.websiteOnly.toggle()
                     session.sidebarCollapsed = false
@@ -138,17 +138,10 @@ struct Workspace: View {
                 TransferStatus(files: session.files)
             }
             .toolbar {
-                if session.canPresentSidebar || session.websiteOnly {
-                    ToolbarItem(placement: .navigation) {
-                        Button(session.showsSidebar ? "隐藏侧栏" : "显示原生侧栏", systemImage: "sidebar.left") {
-                            if session.websiteOnly {
-                                session.websiteOnly = false
-                                session.sidebarCollapsed = false
-                            } else {
-                                session.sidebarCollapsed.toggle()
-                            }
-                        }.help("显示或隐藏侧栏  ⌃⌘S")
-                    }
+                ToolbarItem(placement: .navigation) {
+                    Button("显示或隐藏侧栏", systemImage: "sidebar.left", action: session.toggleSidebar)
+                        .help("显示或隐藏侧栏  ⌃⌘S")
+                        .disabled(!session.canToggleSidebar)
                 }
                 ToolbarItemGroup(placement: .navigation) {
                     Button("后退", systemImage: "chevron.left") { session.view?.goBack() }

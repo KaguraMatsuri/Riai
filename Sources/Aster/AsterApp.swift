@@ -1,0 +1,205 @@
+import SwiftUI
+import WebKit
+
+
+// Select the property wrapper explicitly when the CLT lacks the new SwiftUI macro plugin.
+typealias ViewState<Value> = SwiftUI.State<Value>
+@main
+struct AsterApp: App {
+    @ViewState private var session = BrowserSession()
+    @ViewState private var shortcut = HotKey()
+    @AppStorage("menuBar") private var menuBar = false
+    @AppStorage("hotKey") private var hotKey = false
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Scene {
+        Window("Aster", id: "main") {
+            Workspace(session: session)
+                .onChange(of: hotKey, initial: true) { _, enabled in
+                    shortcut.setEnabled(enabled) { present() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+                    session.background = true
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
+                    session.background = false
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { notice in
+                    if let window = notice.object as? NSWindow, window === session.view?.window { session.background = true }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { notice in
+                    if let window = notice.object as? NSWindow, window === session.view?.window { session.background = false }
+                }
+        }
+        .defaultSize(width: 1260, height: 830)
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("新对话") { present(); session.navigate(Site.home) }
+                    .keyboardShortcut("n")
+            }
+            CommandMenu("浏览") {
+                Button("后退") { session.view?.goBack() }.keyboardShortcut("[").disabled(!session.canGoBack)
+                Button("前进") { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
+                Button("重新载入") { session.retry() }.keyboardShortcut("r")
+                Divider()
+                Button(session.websiteOnly ? "显示原生侧栏" : "显示完整网页") {
+                    session.websiteOnly.toggle()
+                }.keyboardShortcut("s", modifiers: [.command, .control])
+                Button("在浏览器中打开") { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                Divider()
+                Button("放大") { zoom(by: 0.1) }.keyboardShortcut("=")
+                Button("缩小") { zoom(by: -0.1) }.keyboardShortcut("-")
+                Button("实际大小") { session.view?.pageZoom = 1 }.keyboardShortcut("0")
+            }
+        }
+        Settings { Preferences(session: session, shortcut: shortcut) }
+        MenuBarExtra("Aster", systemImage: "asterisk", isInserted: $menuBar) {
+            Button("显示 Aster") { present() }
+            Button("新对话") { present(); session.navigate(Site.home) }
+            Divider()
+            SettingsLink { Text("设置…") }
+            Button("退出 Aster") { NSApp.terminate(nil) }
+        }
+    }
+
+    private func zoom(by delta: CGFloat) {
+        guard let view = session.view else { return }
+        view.pageZoom = min(2, max(0.6, view.pageZoom + delta))
+    }
+
+    private func present() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = session.view?.window {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+    }
+}
+
+struct Workspace: View {
+    let session: BrowserSession
+    @ViewState private var columns: NavigationSplitViewVisibility = .all
+    @ViewState private var query = ""
+    @FocusState private var filtering: Bool
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            Sidebar(session: session, query: $query, filtering: $filtering)
+                .navigationSplitViewColumnWidth(min: 205, ideal: 255, max: 380)
+                .toolbar(removing: .sidebarToggle)
+        } detail: {
+            ZStack {
+                Color(nsColor: .textBackgroundColor)
+                if let view = session.view {
+                    BrowserSurface(view: view).id(ObjectIdentifier(view))
+                } else {
+                    ProgressView(session.clearing ? "正在清除网站数据…" : "正在打开…")
+                }
+                if let error = session.failure {
+                    ContentUnavailableView {
+                        Label("无法打开网页", systemImage: "network.slash")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("重新载入") { session.retry() }.buttonStyle(.borderedProminent)
+                        Button("在浏览器中打开") { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
+                    }
+                    .background(.regularMaterial)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                TransferStatus(files: session.files)
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button(session.websiteOnly ? "显示原生侧栏" : "显示完整网页", systemImage: "sidebar.left") {
+                        session.websiteOnly.toggle()
+                    }.help("切换原生侧栏与完整网页  ⌃⌘S")
+                }
+                ToolbarItemGroup(placement: .navigation) {
+                    Button("后退", systemImage: "chevron.left") { session.view?.goBack() }
+                        .disabled(!session.canGoBack)
+                    Button("前进", systemImage: "chevron.right") { session.view?.goForward() }
+                        .disabled(!session.canGoForward)
+                }
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 7) {
+                        if session.loading { ProgressView().controlSize(.small) }
+                        Text(session.title).font(.headline).lineLimit(1).truncationMode(.tail)
+                    }.frame(maxWidth: 340)
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("新对话", systemImage: "square.and.pencil") { session.navigate(Site.home) }
+                        .help("新对话  ⌘N")
+                    let saved = session.library.favorites.contains { $0.id == session.current?.id }
+                    Button(saved ? "移除收藏" : "收藏到本机", systemImage: saved ? "star.fill" : "star") {
+                        if let link = session.current { session.library.toggle(link) }
+                    }.disabled(session.current == nil).keyboardShortcut("d")
+                    if let url = session.shareableURL {
+                        ShareLink(item: url) { Label("分享网址", systemImage: "square.and.arrow.up") }
+                            .help("分享当前网址，不会创建公开分享链接")
+                    }
+                    Button("重新载入", systemImage: "arrow.clockwise") { session.retry() }
+                }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .navigationTitle("")
+        .frame(minWidth: 810, minHeight: 525)
+        .onChange(of: session.websiteOnly, initial: true) { _, web in
+            withAnimation(.easeInOut(duration: 0.18)) { columns = web ? .detailOnly : .all }
+            if web { session.focus() }
+        }
+        .onChange(of: columns) { _, value in
+            let hidden = value == .detailOnly
+            if session.websiteOnly != hidden { session.websiteOnly = hidden }
+        }
+        .background {
+            Button("筛选侧栏") {
+                session.websiteOnly = false
+                Task { @MainActor in
+                    await Task.yield()
+                    filtering = true
+                }
+            }.keyboardShortcut("f", modifiers: [.command, .shift]).hidden()
+        }
+        .task {
+            await Task.yield()
+            session.start()
+            session.background = false
+        }
+        .onDisappear { session.background = true }
+    }
+}
+
+private struct BrowserSurface: NSViewRepresentable {
+    let view: WKWebView
+    func makeNSView(context: Context) -> WKWebView { view }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+
+private struct TransferStatus: View {
+    @Bindable var files: FileTransfers
+    var body: some View {
+        if files.active > 0 || files.message != nil {
+            HStack {
+                if files.active > 0 {
+                    ProgressView().controlSize(.small)
+                    Text("正在下载 \(files.active) 个文件")
+                }
+                if let message = files.message {
+                    Text(message).lineLimit(1).truncationMode(.middle)
+                    if let url = files.lastSaved {
+                        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
+                    Spacer()
+                    Button("关闭", systemImage: "xmark") { files.message = nil }.labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+        }
+    }
+}

@@ -1,0 +1,347 @@
+import AppKit
+import Observation
+import WebKit
+import os
+
+@MainActor @Observable
+final class BrowserSession: NSObject, WKNavigationDelegate {
+    let library: Library
+    let defaults: UserDefaults
+    let files = FileTransfers()
+    private(set) var view: WKWebView?
+    private(set) var current: SidebarLink?
+    private(set) var url: URL?
+    private(set) var title = "Grok"
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
+    private(set) var loading = false
+    private(set) var clearing = false
+    private(set) var failure: String?
+    var websiteOnly = false { didSet { updateAdapter() } }
+    var enhanced: Bool {
+        didSet {
+            defaults.set(enhanced, forKey: "enhanced")
+            updateAdapter()
+        }
+    }
+    var background = false {
+        didSet { if background != oldValue { updateAdapter() } }
+    }
+
+    @ObservationIgnored private let dataStore: WKWebsiteDataStore
+    @ObservationIgnored private let adapter = WebAdapter()
+    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var settle: Task<Void, Never>?
+    @ObservationIgnored private var popup: NSWindow?
+    @ObservationIgnored private var popupClose: NSObjectProtocol?
+    @ObservationIgnored private var committed = false
+    @ObservationIgnored private var lastCommitted: URL?
+    @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
+    private static let trace = OSSignposter(subsystem: "local.matsuri.Aster", category: "Navigation")
+
+    init(dataStore: WKWebsiteDataStore = .default(), defaults: UserDefaults = .standard) {
+        self.dataStore = dataStore
+        self.defaults = defaults
+        self.library = Library(defaults: defaults)
+        self.enhanced = defaults.bool(forKey: "enhanced")
+        super.init()
+    }
+
+    func start(at destination: URL? = Site.home) {
+        guard view == nil, !clearing else { return }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = dataStore
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let browser = WKWebView(frame: .zero, configuration: configuration)
+        browser.allowsBackForwardNavigationGestures = true
+        browser.allowsMagnification = true
+        browser.navigationDelegate = self
+        browser.uiDelegate = self
+        #if DEBUG
+        browser.isInspectable = true
+        #endif
+        view = browser
+        func observe<Value>(_ path: KeyPath<WKWebView, Value>) -> NSKeyValueObservation {
+            browser.observe(path, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.readState() }
+            }
+        }
+        observations = [observe(\.url), observe(\.title), observe(\.canGoBack), observe(\.canGoForward), observe(\.isLoading)]
+        if let destination { navigate(destination) }
+    }
+
+    func shutDown() {
+        settle?.cancel()
+        adapter.stop()
+        closePopup()
+        observations.removeAll()
+        view?.navigationDelegate = nil
+        view?.uiDelegate = nil
+        view?.stopLoading()
+        view = nil
+        finishInterval()
+        committed = false
+        lastCommitted = nil
+        current = nil
+        url = nil
+        title = "Grok"
+        canGoBack = false
+        canGoForward = false
+        loading = false
+        failure = nil
+    }
+
+    func clearData() async {
+        guard !clearing else { return }
+        clearing = true
+        shutDown()
+        library.clearAll()
+        await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        clearing = false
+        start()
+    }
+
+    func navigate(_ target: URL) {
+        guard Site.destination(target) == .web, let view else { return }
+        failure = nil
+        if let item = Site.item(target), let entry = (view.backForwardList.backList.reversed() + view.backForwardList.forwardList)
+            .first(where: { $0.url == item.url }) {
+            view.go(to: entry)
+        } else {
+            view.load(URLRequest(url: target))
+        }
+    }
+
+    func retry() {
+        failure = nil
+        if let view, view.url != nil, view.reload() != nil { return }
+        navigate(lastCommitted ?? Site.home)
+    }
+
+    func showWebsite() {
+        websiteOnly = true
+        focus()
+    }
+
+    func focus() {
+        if let view { view.window?.makeFirstResponder(view) }
+    }
+
+    var shareableURL: URL? {
+        if let current { return current.url }
+        if url == Site.imagine || url == Site.home { return url }
+        return nil
+    }
+
+    private func readState() {
+        guard let view else { return }
+        canGoBack = view.canGoBack
+        canGoForward = view.canGoForward
+        loading = view.isLoading
+        let changed = url != view.url
+        url = view.url
+        if changed {
+            current = nil
+            adapter.stop()
+        }
+        guard let url, Site.destination(url) == .web else {
+            title = "登录"
+            if let url, Site.destination(url) == .account { library.clearRecent() }
+            return
+        }
+        guard committed, !loading, failure == nil else { return }
+        // Give the SPA time to update title and URL together. Coalesce state changes.
+        settle?.cancel()
+        settle = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self, let view = self.view, !view.isLoading,
+                  view.url == url, self.committed, self.failure == nil else { return }
+            let name = Site.title(view.title)
+            self.title = name.isEmpty ? "Grok" : name
+            self.current = SidebarLink(url, name)
+            if let current = self.current { self.library.visit(current) }
+            if self.lastCommitted != url {
+                self.lastCommitted = url
+                self.updateAdapter()
+            }
+        }
+    }
+
+    private func updateAdapter() {
+        adapter.stop()
+        guard enhanced, !websiteOnly, !background, committed, failure == nil, let view, !view.isLoading else { return }
+        adapter.start(in: view) { [weak self] links in self?.library.replaceLoaded(links) }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === view else { return }
+        finishInterval()
+        pageInterval = Self.trace.beginInterval("Page navigation")
+        committed = false
+        failure = nil
+        settle?.cancel()
+        adapter.stop()
+    }
+
+    private func finishInterval() {
+        if let pageInterval {
+            Self.trace.endInterval("Page navigation", pageInterval)
+            self.pageInterval = nil
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === view else { return }
+        finishInterval()
+        committed = true
+        lastCommitted = nil
+        readState()
+    }
+
+    private func failed(_ webView: WKWebView, _ error: Error) {
+        guard webView === view else { return }
+        finishInterval()
+        let nsError = error as NSError
+        if (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) ||
+            (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) { return }
+        adapter.stop()
+        failure = error.localizedDescription
+        loading = false
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(webView, error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(webView, error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === view else { closePopup(); return }
+        finishInterval()
+        adapter.stop()
+        failure = "网页进程已退出。重新载入可能会丢失尚未发送的内容。"
+        loading = false
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let target = action.request.url else { return .cancel }
+        let source = action.sourceFrame.securityOrigin
+        let fromSite = source.protocol == "https" && source.host == "grok.com" && [0,443].contains(source.port)
+        if action.shouldPerformDownload && fromSite && ["https", "blob", "data"].contains(target.scheme) {
+            return .download
+        }
+        if action.targetFrame?.isMainFrame == false {
+            return ["https", "about", "blob", "data"].contains(target.scheme) ? .allow : .cancel
+        }
+        if target.absoluteString == "about:blank" { return .allow }
+        if target.scheme == "blob" && fromSite { return .allow }
+        switch Site.destination(target) {
+        case .web, .account: return .allow
+        case .external:
+            if action.navigationType == .linkActivated && action.sourceFrame.isMainFrame {
+                NSWorkspace.shared.open(target)
+            }
+            return .cancel
+        case .block: return .cancel
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let attachment = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?
+            .lowercased().hasPrefix("attachment") == true
+        if response.isForMainFrame && (attachment || !response.canShowMIMEType) { return .download }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = files
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = files
+    }
+}
+
+extension BrowserSession: WKUIDelegate {
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard navigationAction.targetFrame == nil, let target = navigationAction.request.url,
+              webView === view else { return nil }
+        if Site.destination(target) == .web && navigationAction.navigationType == .linkActivated {
+            navigate(target)
+            return nil
+        }
+        guard Site.destination(target) == .account || Site.destination(target) == .web ||
+                target.absoluteString == "about:blank" else { return nil }
+        closePopup()
+        let child = WKWebView(frame: .zero, configuration: configuration)
+        child.uiDelegate = self
+        child.navigationDelegate = self
+        let dialog = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 700),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        dialog.isReleasedWhenClosed = false
+        dialog.title = "继续登录"
+        dialog.contentView = child
+        dialog.center()
+        popup = dialog
+        popupClose = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
+                                                             object: dialog, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.releasePopup() }
+        }
+        dialog.makeKeyAndOrderFront(nil)
+        return child
+    }
+
+    private func releasePopup() {
+        if let popupClose { NotificationCenter.default.removeObserver(popupClose) }
+        popupClose = nil
+        popup = nil
+    }
+
+    private func closePopup() {
+        popup?.close()
+        releasePopup()
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if popup?.contentView === webView { closePopup() }
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+        guard let window = webView.window else { return nil }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        return await panel.beginSheetModal(for: window) == .OK ? panel.urls : nil
+    }
+
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+        guard webView === view, frame.isMainFrame, origin.protocol == "https",
+              origin.host == "grok.com", [0, 443].contains(origin.port) else { return .deny }
+        return .prompt
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard let window = webView.window, frame.isMainFrame else { return false }
+        let alert = NSAlert()
+        alert.messageText = frame.securityOrigin.host
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async {
+        guard let window = webView.window, frame.isMainFrame else { return }
+        let alert = NSAlert()
+        alert.messageText = frame.securityOrigin.host
+        alert.informativeText = message
+        await alert.beginSheetModal(for: window)
+    }
+}

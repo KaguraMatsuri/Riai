@@ -29,7 +29,8 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         let controller = view.configuration.userContentController
         controller.add(self, contentWorld: Self.world, name: "navigationRows")
         view.callAsyncJavaScript(Self.install, arguments: ["ticket": key], in: nil, in: Self.world) { [weak self] result in
-            if case .failure = result, self?.ticket == key { self?.stop() }
+            guard self?.ticket == key else { return }
+            if (try? result.get() as? Bool) != true { self?.stop() }
         }
     }
 
@@ -56,10 +57,10 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
         view.callAsyncJavaScript(Self.toggleSidebar, arguments: [:], in: nil, in: Self.world, completionHandler: nil)
     }
 
-    func stop() {
+    func stop(reportEmpty: Bool = true) {
         guard let key = ticket else { return }
         ticket = nil
-        receive?([])
+        if reportEmpty { receive?([]) }
         receive = nil
         if let view = browser {
             let controller = view.configuration.userContentController
@@ -78,7 +79,7 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
               let body = message.body as? [String: Any],
               let key = body["ticket"] as? String, key == ticket else { return }
         if let rows = body["rows"] as? [Any], rows.isEmpty {
-            receive?([])
+            stop()
         } else if let rows = Self.decode(body["rows"]) {
             receive?(rows)
         } else {
@@ -366,10 +367,10 @@ final class WebAdapter: NSObject, WKScriptMessageHandler {
     addEventListener('resize', schedule);
     addEventListener('visibilitychange', schedule);
     addEventListener('pagehide', disposePage, {once:true});
-    for (const delay of [0, 250, 600, 1200, 2400, 4000]) {
+    for (const delay of [0, 120, 240, 400, 500, 700, 850]) {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         if (disposed || panel || attach()) break;
     }
-    return null;
+    return !!panel;
     """#
 }

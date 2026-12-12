@@ -28,17 +28,21 @@ struct Sidebar: View {
             let rows = library.loaded.filter { term.isEmpty || $0.title.localizedStandardContains(term) }
             let favorites = filtered(library.favorites)
             List {
-                ForEach(rows) { row in
-                    navigationEntry(row)
-                }
-                if term.isEmpty && !rows.contains(where: { $0.title.lowercased() == "imagine" }) {
-                    entry("Imagine", "photo.on.rectangle.angled", isCurrent: session.url == Site.imagine) { session.navigate(Site.imagine) }
+                if session.isPreparingSidebar {
+                    ProgressView("正在加载项目和聊天…").controlSize(.small).foregroundStyle(.secondary)
+                } else {
+                    ForEach(rows) { row in
+                        navigationEntry(row)
+                    }
+                    if term.isEmpty && !rows.contains(where: { $0.title.lowercased() == "imagine" }) {
+                        entry("Imagine", "photo.on.rectangle.angled", isCurrent: session.url == Site.imagine) { session.navigate(Site.imagine) }
+                    }
+                    if rows.isEmpty && favorites.isEmpty && !term.isEmpty {
+                        Text("按 ⌘K 在 Grok 中搜索全部对话").font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 links("本机收藏", favorites, icon: "star")
-                if rows.isEmpty && favorites.isEmpty && !term.isEmpty {
-                    Text("按 ⌘K 在 Grok 中搜索全部对话").font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)

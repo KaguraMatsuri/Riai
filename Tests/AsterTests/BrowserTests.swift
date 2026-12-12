@@ -84,7 +84,9 @@ struct BrowserTests {
         defer { session.shutDown() }
         let view = try #require(session.view)
         view.frame = NSRect(x: 0, y: 0, width: 1180, height: 740)
-        #expect(!session.showsSidebar)
+        #expect(session.showsSidebar)
+        #expect(session.isPreparingSidebar)
+        #expect(!session.canPresentSidebar)
         view.loadHTMLString("""
         <title>App shell</title>
         <style>
@@ -134,7 +136,9 @@ struct BrowserTests {
             "><svg width="12" height="12"><use href="#fixture-layout-sidebar-left"></use></svg>Sidebar</button></span>
         </div>
         """, baseURL: Site.home)
-        try await waitFor("Grok sidebar") { session.showsSidebar }
+        try await waitFor("Grok sidebar") { session.canPresentSidebar }
+        #expect(session.showsSidebar)
+        #expect(!session.isPreparingSidebar)
         #expect(session.library.loaded.map(\.kind) == [.newChat, .group, .project, .chat, .account])
         #expect(session.library.loaded.last?.title == "账户与设置")
         let geometry = """
@@ -192,9 +196,29 @@ struct BrowserTests {
         try await waitFor("web sidebar opened") { session.title == "Web sidebar open" }
         #expect(!session.showsSidebar)
         session.websiteOnly = false
-        try await waitFor("native restoration") { session.showsSidebar }
+        try await waitFor("native restoration") { session.canPresentSidebar }
         _ = try await view.evaluateJavaScript("document.querySelector('aside').replaceWith(document.createElement('nav'));void 0")
         try await waitFor("unknown layout") { !session.showsSidebar }
+        let draft = try await view.evaluateJavaScript("document.querySelector('textarea').value")
+        #expect(draft as? String == "draft")
+    }
+
+    @Test func sidebarPreparationEndsWhenTheWebsiteLayoutIsUnknown() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: store)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.frame = NSRect(x: 0, y: 0, width: 1180, height: 740)
+        #expect(session.showsSidebar)
+        #expect(session.isPreparingSidebar)
+        view.loadHTMLString("<title>Unknown layout</title><main><textarea>draft</textarea></main>", baseURL: Site.home)
+        try await waitFor("unknown layout fallback") { !session.isPreparingSidebar && session.title == "Unknown layout" }
+        #expect(!session.showsSidebar)
+        #expect(session.view === view)
         let draft = try await view.evaluateJavaScript("document.querySelector('textarea').value")
         #expect(draft as? String == "draft")
     }

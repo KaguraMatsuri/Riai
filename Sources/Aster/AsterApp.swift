@@ -99,7 +99,11 @@ struct Workspace: View {
     var body: some View {
         NavigationSplitView(columnVisibility: Binding(
             get: { session.showsSidebar ? .all : .detailOnly },
-            set: { if session.canPresentSidebar { session.sidebarCollapsed = $0 == .detailOnly } }
+            set: {
+                if session.canPresentSidebar || session.isPreparingSidebar {
+                    session.sidebarCollapsed = $0 == .detailOnly
+                }
+            }
         )) {
             Sidebar(session: session, query: $query, filtering: $filtering)
                 .frame(minWidth: 224, idealWidth: 255, maxWidth: 380)
@@ -110,7 +114,11 @@ struct Workspace: View {
                 Color(nsColor: .textBackgroundColor)
                 if let view = session.view {
                     BrowserSurface(view: view).id(ObjectIdentifier(view))
-                } else {
+                        .opacity(session.isPreparingSidebar ? 0 : 1)
+                        .allowsHitTesting(!session.isPreparingSidebar)
+                        .accessibilityHidden(session.isPreparingSidebar)
+                }
+                if session.view == nil || session.isPreparingSidebar {
                     ProgressView(session.clearing ? "正在清除网站数据…" : "正在打开…")
                 }
                 if let host = session.blockedLoginHost {
@@ -150,18 +158,20 @@ struct Workspace: View {
                     Button("前进", systemImage: "chevron.right") { session.view?.goForward() }
                         .disabled(!session.canGoForward)
                 }
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 7) {
-                        if session.loading { ProgressView().controlSize(.small) }
-                        Text(session.title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                if !session.isPreparingSidebar {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 7) {
+                            if session.loading { ProgressView().controlSize(.small) }
+                            Text(session.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .frame(maxWidth: 360)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 4)
+                        .help(session.title)
                     }
-                    .frame(maxWidth: 360)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 4)
-                    .help(session.title)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("新对话", systemImage: "square.and.pencil") { session.navigate(Site.home) }
@@ -179,7 +189,7 @@ struct Workspace: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: session.showsSidebar)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: session.sidebarCollapsed)
         .navigationTitle("")
         .frame(minWidth: 810, minHeight: 525)
         .background { TitleBarDoubleClick() }

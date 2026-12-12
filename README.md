@@ -13,7 +13,9 @@ open dist/Riai.app
 
 也可以打开 `dist/Riai.dmg`，把 Riai 拖入应用程序文件夹。使用本地临时签名，未公证。首次使用请在网页中登录 Grok 账号。WebKit 使用独立的持久化网站数据，无法直接继承 Safari 的登录状态。
 
-使用 Xcode 26 或更新版本的 `actool` 打包时，会编译 `Packaging/Riai.icon` 的分层图标，让 macOS 26 及更新系统处理深色、透明和着色外观。只有 Command Line Tools 时，打包使用浅灰白和近黑底板的标准图标，Dock 随应用浅色和深色外观切换。
+macOS 26 及更新系统使用分层图标，macOS 15 使用标准图标。具备 Xcode 26 或更新版本的 `actool` 时，打包脚本会编译 `Packaging/Riai.icon`。仅使用 Command Line Tools 时，脚本会打入仓库中的 `Packaging/Assets.car`。它沿用 MT-Aigis 的分层结构，角色图层及标准图标的各尺寸均已换成 Riai。
+
+更新角色后，可运行 `python3 Scripts/rebuild-icon-catalog.py --scar /path/to/scar --template /path/to/MT-Aigis/resources/Assets.car` 重新生成预编译资源。模板来自 MT-Aigis 提交 `dc829025`，已用 scar 0.5.4 验证。
 
 ## 使用
 

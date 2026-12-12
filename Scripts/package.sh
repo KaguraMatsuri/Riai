@@ -8,11 +8,14 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/image/$app_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 if [[ -n "${RIAI_UNIVERSAL_SDK:-}" ]]; then
+    sdk_version=$(plutil -extract Version raw "$RIAI_UNIVERSAL_SDK/SDKSettings.json")
     build_for_architecture() {
         local architecture=$1
         local arguments=(-c release --scratch-path ".build/riai-$architecture"
                          --triple "$architecture-apple-macosx15.0" --sdk "$RIAI_UNIVERSAL_SDK")
-        swift build "${arguments[@]}" --product Aster >&2
+        # Link against the selected SDK while keeping macOS 15 as the deployment target.
+        swift build "${arguments[@]}" --product Aster \
+            -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$sdk_version" >&2
         swift build "${arguments[@]}" --show-bin-path
     }
     arm_bin=$(build_for_architecture arm64)
@@ -37,6 +40,10 @@ if xcrun --find actool >/dev/null 2>&1; then
         --target-device mac --minimum-deployment-target 15.0 --platform macosx
     test -s "$app/Contents/Resources/Assets.car"
     /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $app_name" "$app/Contents/Info.plist"
+elif [[ -s Packaging/Assets.car ]]; then
+    install -m 644 Packaging/Assets.car "$app/Contents/Resources/Assets.car"
+    install -m 644 Packaging/IconCatalog-LICENSE.txt "$app/Contents/Resources/IconCatalog-LICENSE.txt"
+    /usr/libexec/PlistBuddy -c 'Add :CFBundleIconName string Icon' "$app/Contents/Info.plist"
 else
     echo "Xcode actool unavailable. Packaging the standard macOS icon."
 fi

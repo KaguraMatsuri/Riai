@@ -489,7 +489,9 @@ extension WorkspaceTests {
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.orderFront(nil)
         let buttons = strip.subviews.compactMap { $0 as? NSButton }
-        let lens = try #require(strip.subviews.dropFirst().first)
+        let capsules = strip.subviews.filter { !($0 is NSButton) }
+        try #require(capsules.count == 1)
+        let lens = try #require(capsules.first)
         let points = buttons.map { $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }
         var changes: [AIService] = []
         strip.onSelect = { changes.append($0) }
@@ -501,18 +503,21 @@ extension WorkspaceTests {
             for index in [1, 3, 2] {
                 try mouse(.leftMouseDragged, at: points[index], in: window)
                 #expect(abs(lens.frame.midX - buttons[index].frame.midX) < 1)
+                #expect(lens.frame.minX >= buttons[index].frame.minX - 2)
+                #expect(lens.frame.maxX <= buttons[index].frame.maxX + 2)
                 #expect(changes.isEmpty)
             }
             try mouse(.leftMouseUp, at: points[2], in: window)
             #expect(changes == [.gemini])
-            #expect(lens.alphaValue == 0)
+            #expect(lens.frame == buttons[2].frame && lens.alphaValue == 1)
             try mouse(.leftMouseDown, at: points[1], in: window)
             try mouse(.leftMouseUp, at: CGPoint(x: points[1].x, y: -70), in: window)
             #expect(changes == [.gemini])
+            #expect(lens.frame == buttons[2].frame)
             try mouse(.leftMouseDown, at: points[1], in: window)
             strip.update(selected: .gemini, enabled: false, reduceMotion: reduced, reduceTransparency: reduced)
             try mouse(.leftMouseUp, at: points[0], in: window)
-            #expect(changes == [.gemini] && lens.alphaValue == 0)
+            #expect(changes == [.gemini] && lens.frame == buttons[2].frame)
         }
     }
 

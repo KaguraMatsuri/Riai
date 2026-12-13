@@ -52,7 +52,12 @@ enum AIService: String, CaseIterable, Identifiable, Sendable {
         return allCases.first { $0.host == host && $0.destination(url) == .web }
     }
 
-    // Only these exact HTTPS origins can navigate the main frame during login.
+    // A regional suffix describes a possible redirect, not proof of ownership.
+    // BrowserSession also requires a Google login in this particular web view.
+    static func isRegionalGoogleAccount(_ host: String) -> Bool {
+        host.wholeMatch(of: /accounts\.google\.(?:cat|(?:(?:co|com)\.)?[a-z]{2})/) != nil
+    }
+
     // A shared identity provider never becomes a conversation or media origin.
     func destination(_ url: URL) -> Site.Destination {
         guard let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
@@ -68,7 +73,7 @@ enum AIService: String, CaseIterable, Identifiable, Sendable {
             }
             return .web
         }
-        if host == "accounts.google.com" { return .account }
+        if host == "accounts.google.com" || Self.isRegionalGoogleAccount(host) { return .account }
         if self != .gemini, ["appleid.apple.com", "account.apple.com"].contains(host) {
             return .account
         }

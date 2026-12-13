@@ -82,6 +82,61 @@ extension WorkspaceTests {
         #expect(stores.map(\.identifier) == AIService.allCases.map { $0.websiteDataStore().identifier })
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_LIVE_TEST"] == "1"))
+    func publishedGoogleRegions() async throws {
+        let source = try #require(URL(string: "https://www.google.com/supported_domains"))
+        let (data, response) = try await URLSession(configuration: .ephemeral).data(from: source)
+        try #require((response as? HTTPURLResponse)?.statusCode == 200)
+        let suffixes = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        try #require(suffixes.contains(".google.co.jp"))
+        for suffix in suffixes {
+            let url = try #require(URL(string: "https://accounts\(suffix)/ServiceLogin"))
+            for service in AIService.allCases { #expect(service.destination(url) == .account) }
+        }
+        print("Public Google domain checks", suffixes.count, "×", AIService.allCases.count)
+    }
+
+    @Test func regionalGoogleRedirectsAreAccountOriginsOnly() throws {
+        for suffix in ["co.jp", "com.sg", "de", "co.uk", "com.hk", "cat", "com"] {
+            let url = try #require(URL(string: "https://accounts.google.\(suffix)/ServiceLogin?state=fixture"))
+            for site in AIService.allCases { #expect(site.destination(url) == .account) }
+            #expect(AIService.matching(url) == nil)
+            #expect(SidebarLink(url, "Login") == nil)
+        }
+        for site in AIService.allCases {
+            for invalid in ["http://accounts.google.co.jp/", "https://accounts.google.co.jp:8443/",
+                            "https://accounts.google.co.jp.example.net/", "https://other.google.co.jp/",
+                            "https://user@accounts.google.co.jp/"] {
+                let url = try #require(URL(string: invalid))
+                #expect(site.destination(url) != .account)
+            }
+        }
+    }
+
+    @Test func regionalRedirectChainIsScopedToGoogleLogin() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(service: .gemini, dataStore: .nonPersistent(), defaults: defaults)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        for suffix in ["com", "co.jp", "com.sg"] {
+            let url = try #require(URL(string: "https://accounts.google.\(suffix)/ServiceLogin"))
+            view.loadHTMLString("<title>\(suffix)</title>", baseURL: url)
+            try await wait { !view.isLoading && view.title == suffix }
+            #expect(session.blockedLoginHost == nil && session.shareableURL == nil)
+            #expect((try await view.evaluateJavaScript("!!document.getElementById('riai-glass-style')")) as? Bool == false)
+        }
+        view.loadHTMLString("<title>Home</title>", baseURL: session.service.home)
+        try await wait { !view.isLoading && view.title == "Home" }
+        let direct = try #require(URL(string: "https://accounts.google.co.jp/ServiceLogin"))
+        view.loadHTMLString("<title>Direct</title>", baseURL: direct)
+        try await wait { !view.isLoading }
+        #expect(view.url == session.service.home && view.title == "Home")
+    }
+
     @Test func routesAndFavoritesAreIsolated() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

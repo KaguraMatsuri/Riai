@@ -100,7 +100,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var appliedAccent = "#007aff"
     @ObservationIgnored private var popup: NSWindow?
     @ObservationIgnored private var popupClose: NSObjectProtocol?
-    @ObservationIgnored private var signingIn: Set<ObjectIdentifier> = []
+    private enum LoginStage { case provider, google }
+    @ObservationIgnored private var signingIn: [ObjectIdentifier: LoginStage] = [:]
     private var committed = false
     @ObservationIgnored private var lastCommitted: URL?
     @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
@@ -346,6 +347,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let url = webView.url, service.destination(url) == .web {
+            signingIn[ObjectIdentifier(webView)] = nil
+        }
         guard webView === view else { return }
         committed = true
         readState()
@@ -353,9 +357,6 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let url = webView.url, service.destination(url) == .web {
-            signingIn.remove(ObjectIdentifier(webView))
-        }
         guard webView === view else { return }
         finishInterval()
         committed = true
@@ -413,13 +414,27 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
         if target.absoluteString == "about:blank" { return .allow }
         if target.scheme == "blob" && fromSite { return .allow }
+        let id = ObjectIdentifier(webView)
         switch service.destination(target) {
         case .web: return .allow
         case .account:
-            if action.targetFrame?.isMainFrame == true { signingIn.insert(ObjectIdentifier(webView)) }
+            let host = target.host()?.lowercased() ?? ""
+            let regional = AIService.isRegionalGoogleAccount(host)
+            // An HTTP redirect can arrive before the first Google document commits.
+            // Bind the chain to this view, never to a different pane or iframe.
+            if regional {
+                let fromGoogle = source.protocol == "https" && source.host == "accounts.google.com"
+                    && [0, 443].contains(source.port)
+                guard action.sourceFrame.isMainFrame, signingIn[id] == .google || fromGoogle else {
+                    return .cancel
+                }
+            }
+            if action.targetFrame?.isMainFrame == true {
+                signingIn[id] = regional || host == "accounts.google.com" ? .google : .provider
+            }
             return .allow
         case .external:
-            let login = signingIn.contains(ObjectIdentifier(webView)) || webView.url.map(service.destination) == .account
+            let login = signingIn[id] != nil || webView.url.map(service.destination) == .account
                 || popup?.contentView === webView
             if login {
                 // Do not forward an OAuth redirect or expose its query string in the UI.
@@ -462,6 +477,9 @@ extension BrowserSession: WKUIDelegate {
                 target.absoluteString == "about:blank" else { return nil }
         closePopup()
         let child = WKWebView(frame: .zero, configuration: configuration)
+        if signingIn[ObjectIdentifier(webView)] == .google && navigationAction.sourceFrame.isMainFrame {
+            signingIn[ObjectIdentifier(child)] = .google
+        }
         child.uiDelegate = self
         child.navigationDelegate = self
         let dialog = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 700),
@@ -480,7 +498,7 @@ extension BrowserSession: WKUIDelegate {
     }
 
     private func releasePopup() {
-        if let child = popup?.contentView { signingIn.remove(ObjectIdentifier(child)) }
+        if let child = popup?.contentView { signingIn[ObjectIdentifier(child)] = nil }
         if let popupClose { NotificationCenter.default.removeObserver(popupClose) }
         popupClose = nil
         popup = nil

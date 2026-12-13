@@ -230,7 +230,8 @@ extension WorkspaceTests {
                 <textarea>Draft \(site.rawValue)</textarea><div role=menu>Menu</div>
                 """, baseURL: URL(string: "https://\(site.host)/\(paths[site]!)/sample123")!)
             try await wait { pane.current != nil && !web.isLoading }
-            #expect(pane.canToggleSidebar == (site == .grok))
+            #expect(pane.canToggleSidebar)
+            #expect(pane.canSearchSidebar == (site == .grok))
             #expect(!web.configuration.websiteDataStore.isPersistent)
             #expect(web.configuration.preferences.inactiveSchedulingPolicy == .throttle)
         }
@@ -253,6 +254,8 @@ extension WorkspaceTests {
         #expect(model.active.view === clicked)
         model.select(.chatGPT)
         #expect(model.active.view === originals[.chatGPT])
+        #expect(model.visible == [.chatGPT])
+        model.showAll()
         model.toggleExpand(.gemini)
         #expect(model.visible == [.gemini])
         try await wait {
@@ -265,8 +268,10 @@ extension WorkspaceTests {
         model.remove(.grok)
         #expect(model.visible.count == 3)
         model.select(.grok)
-        #expect(model.order == [.grok, .chatGPT, .gemini])
+        #expect(model.order == [.grok])
         model.add(.claude)
+        #expect(model.visible == [.grok, .claude])
+        model.showAll()
         try await wait {
             host.layoutSubtreeIfNeeded()
             return originals.values.allSatisfy { $0.window === window && $0.frame.width < 700 }
@@ -299,10 +304,288 @@ extension WorkspaceTests {
         _ = try await web.evaluateJavaScript("history.pushState({}, '', '/login')")
         try await wait { model.active.url?.path == "/login" }
         #expect(model.active.shareableURL == nil)
+        #expect(!model.active.canToggleSidebar)
         #expect(model.library.recent.count == 3)
         #expect((try await web.evaluateJavaScript("!!document.getElementById('riai-glass-style')")) as? Bool == false)
         _ = try await web.evaluateJavaScript("history.pushState({}, '', '/app/sample123')")
         try await wait { model.active.url?.path == "/app/sample123" }
         #expect((try await web.evaluateJavaScript("!!document.getElementById('riai-glass-style')")) as? Bool == true)
+    }
+}
+
+extension WorkspaceTests {
+    @Test func persistLayoutAndResetWithoutErasingSites() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        #expect(model.visible == [.grok])
+        model.add(.claude)
+        model.stacked = true
+        model.split = CGPoint(x: 0.61, y: 0.43)
+        model.swap(.grok, with: .claude)
+        model.toggleExpand(.claude)
+        model.languageSelection = .japanese
+        model.usesGlassStyle = false
+        model.active.pageZoom = 1.3
+        defaults.set(true, forKey: "menuBar")
+        defaults.set(true, forKey: "hotKey")
+        let link = try #require(SidebarLink(URL(string: "https://claude.ai/chat/fixture12")!, "Fixture"))
+        model.library.toggle(link)
+        let restored = WorkspaceModel(defaults: defaults, temporary: true)
+        #expect(restored.order == [.claude, .grok])
+        #expect(restored.selected == .claude && restored.expanded && restored.stacked)
+        #expect(restored.visible == [.claude])
+        #expect(restored.split == model.split)
+        #expect(restored.active.pageZoom == 1.3)
+        #expect(restored.session(.grok).pageZoom == 1)
+        #expect(restored.active.view == nil)
+        restored.active.start(at: nil)
+        let web = try #require(restored.active.view)
+        defer { restored.session(.claude).shutDown() }
+        #expect(web.pageZoom == 1.3)
+        restored.resetWorkspace()
+        #expect(restored.visible == [.grok])
+        #expect(restored.session(.claude).view === web)
+        #expect(web.pageZoom == 1)
+        #expect(!restored.stacked && !restored.expanded && restored.split == CGPoint(x: 0.5, y: 0.5))
+        #expect(restored.languageSelection == .japanese && !restored.usesGlassStyle)
+        restored.select(.gemini)
+        restored.resetSettings()
+        let fresh = WorkspaceModel(defaults: defaults, temporary: true)
+        #expect(fresh.order == [.grok])
+        #expect(fresh.languageSelection == .automatic && fresh.usesGlassStyle)
+        #expect(!defaults.bool(forKey: "menuBar") && !defaults.bool(forKey: "hotKey"))
+        #expect(fresh.library.favorites.first?.url == link.url)
+        defaults.set(Data([1, 2, 3]), forKey: "workspaceLayout.v1")
+        #expect(WorkspaceModel(defaults: defaults, temporary: true).visible == [.grok])
+    }
+
+    @Test func sidebarTargetsOnlyTheVisibleControlInItsOwnPane() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        model.showAll()
+        defer { for site in model.order { model.session(site).shutDown() } }
+        let controls: [AIService: String] = [
+            .grok: "aria-controls='app-sidebar' aria-keyshortcuts='Meta+B'",
+            .chatGPT: "aria-controls='ds-sidebar'",
+            .gemini: "data-test-id='side-nav-menu-button'",
+            .claude: "data-testid='sidebar-toggle'"
+        ]
+        for site in model.order {
+            let pane = model.session(site)
+            pane.start(at: nil)
+            let web = try #require(pane.view)
+            web.frame = CGRect(x: 0, y: 0, width: 540, height: 440)
+            let control = try #require(controls[site])
+            web.loadHTMLString("""
+                <title>Ready</title>
+                <button hidden \(control) onclick="document.title='Hidden'"></button>
+                <button aria-controls="composer" aria-expanded="true" onclick="document.title='Composer'">Other</button>
+                <header data-app-shell><div data-leading-chrome>
+                <button \(control) onclick="document.title=document.title==='Ready'?'Toggled':'Ready'">Toggle</button>
+                </div></header>
+                """, baseURL: site.home)
+            try await wait { pane.canToggleSidebar && web.title == "Ready" && !web.isLoading }
+        }
+        for site in model.order {
+            let pane = model.session(site)
+            pane.toggleSidebar()
+            try await wait { pane.view?.title == "Toggled" }
+            #expect(model.order.filter { $0 != site }.allSatisfy { model.session($0).view?.title == "Ready" })
+            pane.usesGlassStyle = false
+            pane.toggleSidebar()
+            try await wait { pane.view?.title == "Ready" }
+        }
+        let claude = model.session(.claude)
+        let web = try #require(claude.view)
+        _ = try await web.evaluateJavaScript("""
+            document.querySelector('header').innerHTML = '<button aria-label="Close sidebar">Close</button>';
+            document.querySelector('header button').onclick = () => document.title = 'Replaced'; void 0
+            """)
+        claude.toggleSidebar()
+        try await wait { web.title == "Replaced" }
+        let chat = model.session(.chatGPT)
+        let drawer = try #require(chat.view)
+        _ = try await drawer.evaluateJavaScript("""
+            const toggle = document.querySelector('header button');
+            toggle.disabled = true;
+            setTimeout(() => { toggle.disabled = false }, 200); void 0
+            """)
+        chat.toggleSidebar()
+        try await wait { drawer.title == "Toggled" }
+    }
+}
+
+extension WorkspaceTests {
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) throws {
+        let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        NSApp.sendEvent(event)
+    }
+
+    @Test func directSwitcherRespondsEvenForCurrentPane() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        let host = NSHostingView(rootView: ServiceSwitcher(model: model).fixedSize())
+        let window = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.alphaValue = 0
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        let centers: [(AIService, CGFloat)] = [(.grok, 0.1), (.chatGPT, 0.34), (.gemini, 0.61), (.claude, 0.87)]
+        for (index, pair) in (centers + centers.reversed()).enumerated() {
+            let (service, fraction) = pair
+            if index < centers.count {
+                model.showAll()
+                model.activate(service)
+            }
+            host.layoutSubtreeIfNeeded()
+            let point = host.convert(CGPoint(x: host.bounds.width * fraction, y: host.bounds.midY), to: nil)
+            try mouse(.leftMouseDown, at: point, in: window)
+            try await Task.sleep(for: .milliseconds(40))
+            try mouse(.leftMouseUp, at: point, in: window)
+            try await Task.sleep(for: .milliseconds(35))
+            #expect(model.visible == [service])
+        }
+    }
+
+    @Test func clickAndDragPaneTitles() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        model.showAll()
+        for site in model.order { model.session(site).start(at: nil) }
+        defer { for site in model.order { model.session(site).shutDown() } }
+        let host = NSHostingView(rootView: PaneGrid(model: model))
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 840),
+                              styleMask: [.titled, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.alphaValue = 0
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return model.order.allSatisfy { model.session($0).view?.window === window }
+        }
+        func title(_ site: AIService) throws -> NSPoint {
+            let view = try #require(model.session(site).view)
+            let frame = view.convert(view.bounds, to: nil)
+            return NSPoint(x: frame.midX, y: frame.maxY + 18)
+        }
+        for site in [AIService.claude, .chatGPT, .gemini, .grok] {
+            let point = try title(site)
+            try mouse(.leftMouseDown, at: point, in: window)
+            try mouse(.leftMouseUp, at: point, in: window)
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(model.selected == site)
+        }
+        let pane = model.session(.gemini)
+        let web = try #require(pane.view)
+        web.loadHTMLString("""
+            <title>Loaded</title>
+            <button data-test-id="side-nav-menu-button" onclick="document.title='Opened'">Menu</button>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && pane.title == "Loaded" }
+        let toggle = NSPoint(x: web.convert(web.bounds, to: nil).minX + 25, y: try title(.gemini).y)
+        try mouse(.leftMouseDown, at: toggle, in: window)
+        try await Task.sleep(for: .milliseconds(35))
+        try mouse(.leftMouseUp, at: toggle, in: window)
+        try await wait { pane.title == "Opened" }
+        #expect(model.selected == .gemini)
+        let start = try title(.chatGPT)
+        let end = try title(.gemini)
+        try mouse(.leftMouseDown, at: start, in: window)
+        try await Task.sleep(for: .milliseconds(40))
+        try mouse(.leftMouseDragged, at: CGPoint(x: start.x - 16, y: start.y - 6), in: window)
+        try await Task.sleep(for: .milliseconds(40))
+        try mouse(.leftMouseDragged, at: end, in: window)
+        try await Task.sleep(for: .milliseconds(40))
+        try mouse(.leftMouseUp, at: end, in: window)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(model.selected == .chatGPT)
+        #expect(model.order == [.grok, .gemini, .chatGPT, .claude])
+        #expect(WorkspaceModel(defaults: defaults, temporary: true).order == model.order)
+        #expect(model.order.allSatisfy { model.session($0).view?.window === window })
+    }
+}
+
+extension WorkspaceTests {
+    @Test func staticSidebarFoldsAndReturnsWithoutReplacingContent() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pane = BrowserSession(service: .gemini, dataStore: .nonPersistent(), defaults: defaults)
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 1240, height: 740)
+        web.loadHTMLString("""
+            <title>Wide</title>
+            <style>body{margin:0;display:flex}bard-sidenav{width:280px;height:100vh}main{flex:1}</style>
+            <bard-sidenav>Navigation</bard-sidenav><main><textarea>My draft</textarea></main>
+            <script>window.rail = document.querySelector('bard-sidenav')</script>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Wide" }
+        let width = "document.querySelector('main').offsetWidth"
+        #expect((try await web.evaluateJavaScript(width)) as? Int == 960)
+        pane.toggleSidebar()
+        #expect((try await web.evaluateJavaScript(width)) as? Int == 1240)
+        pane.toggleSidebar()
+        #expect((try await web.evaluateJavaScript(width)) as? Int == 960)
+        #expect((try await web.evaluateJavaScript("window.rail === document.querySelector('bard-sidenav')")) as? Bool == true)
+        #expect((try await web.evaluateJavaScript("document.querySelector('textarea').value")) as? String == "My draft")
+    }
+}
+
+extension WorkspaceTests {
+    @Test func compactChatDrawerYieldsToTheWebsite() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent(), defaults: defaults)
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 575, height: 640)
+        web.loadHTMLString("""
+            <title>Compact</title>
+            <style>aside{position:fixed;inset:0 auto 0 0;width:300px;transform:translateX(-100%)}</style>
+            <header><button disabled aria-controls="ds-sidebar" onclick="document.title='Native'">Toggle</button></header>
+            <aside id="ds-sidebar"><a href="/">New</a></aside><main>Page</main>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Compact" }
+        let edge = "document.querySelector('aside').getBoundingClientRect().right"
+        #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
+        pane.toggleSidebar()
+        #expect((try await web.evaluateJavaScript(edge)) as? Int == 300)
+        #expect((try await web.evaluateJavaScript("document.querySelector('button').disabled")) as? Bool == true)
+        _ = try await web.evaluateJavaScript("document.querySelector('main').click()")
+        #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
+        pane.toggleSidebar()
+        #expect((try await web.evaluateJavaScript(edge)) as? Int == 300)
+        _ = try await web.evaluateJavaScript("document.querySelector('button').disabled = false")
+        #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
+        pane.toggleSidebar()
+        try await wait { web.title == "Native" }
     }
 }

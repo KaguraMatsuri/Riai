@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-enum AIService: String, CaseIterable, Identifiable, Sendable {
+enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
     case grok = "Grok"
     case chatGPT = "ChatGPT"
     case gemini = "Gemini"

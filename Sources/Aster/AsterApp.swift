@@ -43,7 +43,8 @@ struct AsterApp: App {
                 Button(language.text(.searchGrok)) {
                     present()
                     session.searchSidebar()
-                }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(!session.canToggleSidebar)
+                }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(!session.canSearchSidebar)
+                Button(language.text(.signIn)) { present(); session.restartSignIn() }
                 Divider()
                 Button(language.text(.back)) { session.view?.goBack() }.keyboardShortcut("[").disabled(!session.canGoBack)
                 Button(language.text(.forward)) { session.view?.goForward() }.keyboardShortcut("]").disabled(!session.canGoForward)
@@ -60,7 +61,7 @@ struct AsterApp: App {
                 Divider()
                 Button(language.text(.zoomIn)) { zoom(by: 0.1) }.keyboardShortcut("=")
                 Button(language.text(.zoomOut)) { zoom(by: -0.1) }.keyboardShortcut("-")
-                Button(language.text(.actualSize)) { session.view?.pageZoom = 1 }.keyboardShortcut("0")
+                Button(language.text(.actualSize)) { session.pageZoom = 1 }.keyboardShortcut("0")
             }
             CommandMenu(language.text(.localFavorites)) {
                 if session.library.favorites.isEmpty {
@@ -87,8 +88,7 @@ struct AsterApp: App {
     }
 
     private func zoom(by delta: CGFloat) {
-        guard let view = session.view else { return }
-        view.pageZoom = min(2, max(0.6, view.pageZoom + delta))
+        session.pageZoom += delta
     }
 
     private func present() {
@@ -112,34 +112,17 @@ struct Workspace: View {
         PaneGrid(model: model)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Menu {
-                    ForEach(AIService.allCases) { service in
-                        Button {
-                            model.select(service)
-                        } label: {
-                            if model.selected == service { Label(service.rawValue, systemImage: "checkmark") }
-                            else { Text(service.rawValue) }
+                ServiceSwitcher(model: model)
+                    .fixedSize()
+                    .contextMenu {
+                        Button(language.text(.signIn)) { session.restartSignIn() }
+                        Button(language.text(.openInBrowser)) {
+                            NSWorkspace.shared.open(session.shareableURL ?? session.service.home)
                         }
                     }
-                    Divider()
-                    Button(language.text(.signIn)) { session.restartSignIn() }
-                    Button(language.text(.openInBrowser)) {
-                        NSWorkspace.shared.open(session.shareableURL ?? session.service.home)
-                    }
-                } label: { Text(model.selected.rawValue).fontWeight(.medium) }
-                .fixedSize()
-                .help(language.text(.workspace))
             }
-            ToolbarItem(placement: .navigation) {
-                Menu {
-                    LayoutCommands(model: model)
-                } label: {
-                    Label(language.text(.splitView), systemImage: model.expanded ? "rectangle.compress.vertical" : "rectangle.split.2x2")
-                }
-                .help(language.text(.splitView))
-            }
-            ToolbarItem(placement: .navigation) {
-                if session.service == .grok {
+            if model.visible.count == 1 {
+                ToolbarItem(placement: .navigation) {
                     Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
                         .help(language.text(.toggleSidebar) + "  ⌃⌘S")
                         .disabled(!session.canToggleSidebar)
@@ -151,12 +134,8 @@ struct Workspace: View {
                 Button(language.text(.forward), systemImage: "chevron.right") { session.view?.goForward() }
                     .disabled(!session.canGoForward)
             }
-            ToolbarItem(placement: .principal) {
-                if model.expanded {
-                    Button(language.text(.restoreLayout), systemImage: "rectangle.split.2x2") {
-                        model.toggleExpand(model.selected)
-                    }.labelStyle(.titleAndIcon)
-                } else {
+            if model.visible.count == 1 && session.title != session.service.rawValue {
+                ToolbarItem(placement: .principal) {
                     PageTitle(session: session)
                 }
             }
@@ -172,6 +151,13 @@ struct Workspace: View {
                         .help(language.text(.shareHelp))
                 }
                 Button(language.text(.reload), systemImage: "arrow.clockwise") { session.retry() }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    LayoutCommands(model: model)
+                } label: {
+                    Label(language.text(.splitView), systemImage: "rectangle.split.2x2")
+                }.help(language.text(.splitView))
             }
         }
         .navigationTitle("")
@@ -250,19 +236,38 @@ struct PageContent: View {
     }
 }
 
+// Each label is a complete click target. A selected service must also be
+// clickable so the user can leave a split by choosing the current page.
+struct ServiceSwitcher: View {
+    let model: WorkspaceModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AIService.allCases) { service in
+                let active = service == model.selected
+                Button {
+                    model.select(service)
+                } label: {
+                    Text(service.rawValue)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(active ? Color.accentColor.opacity(0.17) : Color.clear, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .disabled(model.clearing)
+    }
+}
+
 private struct PageTitle: View {
     let session: BrowserSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if session.title == session.service.rawValue {
-            if session.loading { ProgressView().controlSize(.small) }
-        } else {
-            title
-        }
-    }
-
-    private var title: some View {
         Text(session.title)
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(1)
@@ -270,11 +275,8 @@ private struct PageTitle: View {
             .frame(maxWidth: 360)
             .padding(.horizontal, 22)
             .padding(.vertical, 4)
-            .overlay(alignment: .leading) {
-                if session.loading {
-                    ProgressView().controlSize(.mini).padding(.leading, 4)
-                }
-            }
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
             .contentTransition(reduceMotion ? .identity : .opacity)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: session.title)
             .help(session.title)
@@ -288,6 +290,12 @@ private struct BrowserSurface: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         context.coordinator.observe(view, model: model, service: service)
+        // A previously detached view cannot take focus until AppKit mounts it.
+        DispatchQueue.main.async { [weak model, weak view] in
+            guard let model, model.selected == service, let view, model.active.view === view,
+                  let window = view.window, window.attachedSheet == nil else { return }
+            window.makeFirstResponder(view)
+        }
         return view
     }
     func updateNSView(_ nsView: WKWebView, context: Context) {}
@@ -300,13 +308,14 @@ private struct BrowserSurface: NSViewRepresentable {
         func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
                 [weak view, weak model] event in
-                guard let model, model.selected != service, let view, let window = view.window,
-                      event.window === window else { return event }
+                guard let model, model.selected != service, model.visible.contains(service),
+                      let view, let window = view.window, event.window === window else { return event }
                 if event.type == .keyDown {
                     if let responder = window.firstResponder as? NSView, responder.isDescendant(of: view) {
                         model.activate(service)
                     }
-                } else if view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                } else if !view.isHiddenOrHasHiddenAncestor,
+                          view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) {
                     model.activate(service)
                 }
                 return event

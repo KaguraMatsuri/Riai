@@ -98,6 +98,7 @@ enum AppText: String, CaseIterable {
     case activeDownloads, showInFinder, close, savedFile, saveFailed, downloadFailed
     case quickAccess, showInMenuBar, useHotKey, hotKeyUnavailable
     case webAppearance, localData, recentVisits, clearRecent
+    case resetWorkspace, resetSettings, dragPane
     case resetSiteData, confirmReset, cancel, clear, resetDetail
     case signIn, continueSignIn, pageProcessExited, ok, untitledChat, untitledProject
 }

@@ -41,7 +41,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
     private(set) var blockedLoginHost: String?
-    var canToggleSidebar: Bool { service == .grok && canUsePage }
+    var canToggleSidebar: Bool { canUsePage }
+    var canSearchSidebar: Bool { service == .grok && canUsePage }
     private var canUsePage: Bool {
         committed && !clearing && failure == nil && blockedLoginHost == nil && url.map(service.destination) == .web
     }
@@ -63,10 +64,11 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func toggleSidebar() {
-        runSidebarControl(WebAppearance.toggle)
+        runSidebarControl(WebAppearance.toggle(for: service))
     }
 
     func searchSidebar() {
+        guard canSearchSidebar else { return }
         focus()
         runSidebarControl(WebAppearance.search)
     }
@@ -74,6 +76,18 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private func runSidebarControl(_ script: String) {
         guard canToggleSidebar, let view else { return }
         view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    var pageZoom: CGFloat {
+        get {
+            let value = defaults.double(forKey: "pageZoom.\(service.rawValue)")
+            return (0.6...2).contains(value) ? value : 1
+        }
+        set {
+            let value = min(2, max(0.6, newValue))
+            defaults.set(value, forKey: "pageZoom.\(service.rawValue)")
+            view?.pageZoom = value
+        }
     }
 
     var usesGlassStyle: Bool {
@@ -145,6 +159,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         let browser = WKWebView(frame: .zero, configuration: configuration)
         browser.allowsBackForwardNavigationGestures = true
         browser.allowsMagnification = true
+        browser.pageZoom = pageZoom
         browser.navigationDelegate = self
         browser.uiDelegate = self
         #if DEBUG

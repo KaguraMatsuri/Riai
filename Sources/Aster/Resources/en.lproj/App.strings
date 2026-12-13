@@ -63,3 +63,6 @@ moveFirst = "Move to First Position";
 expand = "Expand Pane";
 restoreLayout = "Restore Split View";
 hidePane = "Hide Pane";
+resetWorkspace = "Reset Layout and Zoom";
+resetSettings = "Restore Default Settings";
+dragPane = "Drag to swap panes";

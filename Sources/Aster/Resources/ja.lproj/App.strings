@@ -63,3 +63,6 @@ moveFirst = "先頭に移動";
 expand = "パネルを拡大";
 restoreLayout = "分割表示に戻す";
 hidePane = "パネルを隠す";
+resetWorkspace = "レイアウトと拡大率をリセット";
+resetSettings = "設定をデフォルトに戻す";
+dragPane = "ドラッグしてペインを入れ替える";

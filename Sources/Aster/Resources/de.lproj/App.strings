@@ -63,3 +63,6 @@ moveFirst = "An die erste Stelle";
 expand = "Bereich vergrößern";
 restoreLayout = "Geteilte Ansicht wiederherstellen";
 hidePane = "Bereich ausblenden";
+resetWorkspace = "Layout und Zoom zurücksetzen";
+resetSettings = "Standardeinstellungen wiederherstellen";
+dragPane = "Zum Tauschen der Bereiche ziehen";

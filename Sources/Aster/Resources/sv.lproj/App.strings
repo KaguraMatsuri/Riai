@@ -63,3 +63,6 @@ moveFirst = "Flytta till första plats";
 expand = "Förstora panel";
 restoreLayout = "Återställ delad vy";
 hidePane = "Göm panel";
+resetWorkspace = "Nollställ layout och zoom";
+resetSettings = "Återställ standardinställningarna";
+dragPane = "Dra för att byta plats på panelerna";

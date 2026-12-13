@@ -63,3 +63,6 @@ moveFirst = "移到首位";
 expand = "放大面板";
 restoreLayout = "恢复分屏";
 hidePane = "隐藏面板";
+resetWorkspace = "重置布局和缩放";
+resetSettings = "恢复默认设置";
+dragPane = "拖动以交换面板位置";

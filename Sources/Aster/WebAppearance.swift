@@ -58,6 +58,9 @@ enum WebAppearance {
         if (location.origin !== 'https://\#(service.host)' || (\#(pageCheck(service)))) return;
         document.getElementById('riai-glass-style')?.remove();
         document.getElementById('riai-page-style')?.remove();
+        globalThis.riaiCloseDrawer?.();
+        document.getElementById('riai-fold-style')?.remove();
+        document.querySelector('[data-riai-fold]')?.removeAttribute('data-riai-fold');
         document.documentElement?.style.removeProperty('--riai-system-accent');
         document.documentElement?.style.removeProperty('--riai-chat-icon');
         """#
@@ -244,26 +247,35 @@ enum WebAppearance {
 
     // Style only the site's own navigation surface. In compact panels the site
     // may replace its sidebar with a drawer. Its positioning remains untouched.
-    private static func sidebarStyle(for service: AIService) -> String {
-        let selector: String
+    private static func sidebarSelector(for service: AIService) -> String {
         switch service {
+        case .grok: "aside#app-sidebar"
         case .chatGPT:
-            selector = #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, [data-testid="sidebar"], [data-testid="history-sidebar"]"#
+            #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, [data-testid="sidebar"], [data-testid="history-sidebar"], aside:has(nav a[href^="/c/"])"#
         case .gemini:
-            selector = "bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id=side-navigation]"
+            "bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id=side-navigation], [data-test-id=side-nav]"
         case .claude:
-            selector = #"[data-testid="menu-sidebar"], [data-testid="sidebar"], [data-testid="sidebar-nav"], :is(aside, nav):has(a[href="/new"])"#
-        case .grok: return grokSidebar
+            #"[data-testid="menu-sidebar"], [data-testid="sidebar"], [data-testid="sidebar-nav"], [data-testid="sidebar-container"], :is(aside, nav):has(a:is([href="/new"], [href^="/chat/"]))"#
         }
+    }
+
+    private static func sidebarStyle(for service: AIService) -> String {
+        if service == .grok { return grokSidebar }
+        let selector = sidebarSelector(for: service)
         return #"""
         :root { accent-color: var(--riai-accent); }
         :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
         :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
         :is(\#(selector)) {
-            background: linear-gradient(155deg, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent 45%),
-                light-dark(#f0f1f6, #232329) !important;
+            background: linear-gradient(135deg, light-dark(#ffffff8c, #ffffff10), transparent 28%),
+                linear-gradient(165deg, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent 48%),
+                light-dark(rgb(235 236 241 / 94%), rgb(40 40 46 / 96%)) !important;
             border-radius: 0 18px 18px 0 !important;
-            box-shadow: inset -1px 0 light-dark(#00000010, #ffffff16);
+            box-shadow: var(--riai-rim) !important;
+            scrollbar-width: thin;
+        }
+        :is(\#(selector)) :is(nav, .mat-drawer-inner-container, [role="navigation"]) {
+            background-color: transparent !important;
             scrollbar-width: thin;
         }
         :is(\#(selector)) :is(a, button, [role="button"]) {
@@ -272,7 +284,7 @@ enum WebAppearance {
         :is(\#(selector)) :is(a, button, [role="button"]):hover {
             background-color: var(--riai-hover) !important;
         }
-        :is(\#(selector)) :is([aria-current="page"], [aria-selected="true"]) {
+        :is(\#(selector)) :is([aria-current="page"], [aria-selected="true"], [data-active="true"]) {
             background-color: color-mix(in srgb, var(--riai-accent) 18%, transparent) !important;
         }
         @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
@@ -356,7 +368,151 @@ enum WebAppearance {
         getComputedStyle(button).visibility === 'visible';
     """#
 
-    static let toggle = shellControl + #"""
+    // Desktop rails and narrow drawers can both be mounted. Choose the visible
+    // control on demand. A static desktop rail can also be folded with CSS.
+    static func toggle(for service: AIService) -> String {
+        let controls: String
+        switch service {
+        case .grok: return grokToggle
+        case .chatGPT:
+            controls = #"[aria-controls~="ds-sidebar"], [aria-controls~="stage-slideover-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="open-sidebar-button"], [data-testid="close-sidebar-button"]"#
+        case .gemini:
+            controls = #"[data-test-id="side-nav-menu-button"], [data-test-id="side-nav-toggle-button"], [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-close-button"], [data-test-id="main-menu-button"]"#
+        case .claude:
+            controls = #"[data-testid="sidebar-toggle"], [data-testid="toggle-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="close-sidebar"], [data-testid="open-sidebar"]"#
+        }
+        return #"""
+        if (!(\#(pageCheck(service)))) return false;
+        const panel = ':is(\#(sidebarSelector(for: service)))';
+        const request = globalThis.riaiSidebarRequest = Symbol();
+        if (globalThis.riaiCloseDrawer) {
+            globalThis.riaiCloseDrawer();
+            return true;
+        }
+        const previous = document.getElementById('riai-fold-style');
+        if (previous) {
+            const folded = document.querySelector('[data-riai-fold]');
+            folded?.removeAttribute('data-riai-fold');
+            previous.remove();
+            if (folded && innerWidth >= 768) return true;
+        }
+        const buttons = 'button, [role="button"]';
+        const visible = el => {
+            if (!el || el.matches(':disabled,[aria-disabled=true]') ||
+                el.closest('[inert],[hidden],[aria-hidden=true]')) return false;
+            const box = el.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && box.left < innerWidth && box.right > 0 &&
+                box.top < innerHeight && box.bottom > 0 && getComputedStyle(el).visibility === 'visible';
+        };
+        // Prefer stable control identifiers. Also recognise labelled close
+        // buttons inside an open drawer, which may be covering the opener.
+        const sidebarLabels = [
+            /^(?:open|close|toggle|show|hide|expand|collapse) (?:the )?(?:side ?bar|side navigation|navigation menu)$/i,
+            /^(?:打开|关闭|展开|收起|切换|隱藏|顯示|開啟|關閉|展開|切換)(?:侧边栏|边栏|侧栏|側邊欄|側欄|側邊列|侧边导航栏)$/,
+            /^サイドバーを(?:開く|閉じる|切り替える)$/, /^seitenleiste (?:öffnen|schließen|umschalten)$/i,
+            /^(?:abrir|cerrar|alternar) (?:la )?barra lateral$/i, /^(?:öppna|stäng|visa|dölj) sidofält(?:et)?$/i,
+            /^(?:άνοιγμα|κλείσιμο) πλαϊνής (?:στήλης|γραμμής)$/i
+        ];
+        const findControl = () => {
+            let opener;
+            for (const el of document.querySelectorAll('\#(controls)')) {
+                const button = el.matches(buttons) ? el : el.querySelector(buttons);
+                if (!visible(button)) continue;
+                if (button.closest(panel)) return button;
+                opener ??= button;
+            }
+            const fallback = 'button[aria-controls], button[aria-label], [role="button"][aria-label], button[title]';
+            for (const button of document.querySelectorAll(opener ? panel + ' :is(' + fallback + ')' : fallback)) {
+                const id = button.getAttribute('aria-controls');
+                const label = (button.getAttribute('aria-label') || button.title || '').trim();
+                if (!(id && document.getElementById(id)?.matches(panel)) &&
+                    !sidebarLabels.some(pattern => pattern.test(label))) continue;
+                if (!visible(button)) continue;
+                if (button.closest(panel)) return button;
+                opener ??= button;
+            }
+            return opener;
+        };
+        // Only wait after a user action. A later click or navigation cancels
+        // the delayed request, so it cannot toggle the next conversation.
+        const page = location.href;
+        let button = findControl();
+        \#(service == .chatGPT ? compactChatSidebar : "")
+        if (!button && (innerWidth < 768 || !document.querySelector(panel))) {
+            for (const delay of [120, 360, 900]) {
+                await new Promise(resolve => setTimeout(resolve, delay));
+                if (globalThis.riaiSidebarRequest !== request || page !== location.href) return false;
+                button = findControl();
+                if (button) break;
+            }
+        }
+        if (button) {
+            button.click();
+            return true;
+        }
+
+        // Some signed-out desktop pages have a permanent rail with no usable
+        // switch. Fold only a left-hand rail, never a modal or a mobile drawer.
+        if (innerWidth < 768 || document.querySelector('[aria-modal=true],dialog[open]')) return false;
+        let rail = [...document.querySelectorAll(panel)].find(el => {
+            const rect = el.getBoundingClientRect();
+            return visible(el) && rect.left >= 0 && rect.left < 40 && rect.width < innerWidth / 2 &&
+                rect.height > innerHeight * 0.6 && !el.querySelector('main,[role=main]');
+        });
+        if (!rail) return false;
+        const parent = rail.parentElement;
+        if (parent && parent.matches('div') && !parent.querySelector('main,[role=main]') &&
+            Math.abs(parent.offsetWidth - rail.offsetWidth) <= 2) rail = parent;
+        const css = document.createElement('style');
+        css.id = 'riai-fold-style';
+        css.textContent = `@media (min-width:768px) {
+            [data-riai-fold] { display:none !important; }
+            [data-riai-fold] + :is(bard-sidenav-content,mat-sidenav-content,mat-drawer-content) {
+                margin-inline-start:0 !important; width:100% !important;
+            }
+        }`;
+        rail.setAttribute('data-riai-fold', '');
+        (document.head || document.documentElement).append(css);
+        return true;
+        """#
+    }
+
+    // ChatGPT's lightweight shell can render active navigation links in an
+    // offscreen drawer while leaving the header button disabled. Only adjust
+    // that drawer's transform until the website takes over.
+    private static let compactChatSidebar = #"""
+    if (!button && innerWidth < 768 && !document.querySelector('[aria-modal=true],dialog[open]')) {
+        const opener = document.querySelector('header button[aria-controls~="ds-sidebar"]:disabled');
+        const drawer = document.querySelector('aside#ds-sidebar');
+        if (opener && drawer && opener.getBoundingClientRect().width > 0 &&
+            !drawer.closest('[hidden],[inert],[aria-hidden=true]') && drawer.querySelector('a[href]') &&
+            getComputedStyle(drawer).position === 'fixed' && drawer.getBoundingClientRect().right <= 1 &&
+            drawer.offsetWidth > 0 && drawer.offsetHeight > innerHeight * 0.6) {
+            const style = document.createElement('style');
+            style.textContent = '@media(max-width:767px){aside#ds-sidebar:not([inert]){transform:none!important}}';
+            (document.head || document.documentElement).append(style);
+            const controller = new AbortController();
+            const options = {capture:true, signal:controller.signal};
+            const close = globalThis.riaiCloseDrawer = () => {
+                style.remove();
+                observer.disconnect();
+                controller.abort();
+                delete globalThis.riaiCloseDrawer;
+            };
+            const observer = new MutationObserver(close);
+            observer.observe(opener, {attributes:true, attributeFilter:['disabled']});
+            observer.observe(drawer, {attributes:true, attributeFilter:['inert','aria-hidden']});
+            matchMedia('(min-width:768px)').addEventListener('change', close, options);
+            document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); }, options);
+            document.addEventListener('click', e => {
+                if (!drawer.contains(e.target) || e.target.closest('a[href]')) close();
+            }, options);
+            return true;
+        }
+    }
+    """#
+
+    private static let grokToggle = shellControl + #"""
 
     const primary = chrome?.querySelector('\#(sidebarToggle)');
     if (primary && enabled(primary) &&

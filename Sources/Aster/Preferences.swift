@@ -28,6 +28,10 @@ struct Preferences: View {
             Section {
                 Toggle(language.text(.useGlass), isOn: $model.usesGlassStyle)
             } header: { Text(language.text(.webAppearance)) }
+            Section(language.text(.workspace)) {
+                Button(language.text(.resetWorkspace)) { model.resetWorkspace() }
+                Button(language.text(.resetSettings)) { model.resetSettings() }
+            }.disabled(model.clearing)
             Section(language.text(.localData)) {
                 LabeledContent(language.text(.recentVisits), value: model.library.recent.count.formatted(.number.locale(language.locale)))
                 Button(language.text(.clearRecent)) { model.library.clearRecent() }
@@ -37,7 +41,7 @@ struct Preferences: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 520)
+        .frame(width: 500, height: 620)
         .alert(language.text(.confirmReset), isPresented: $confirmReset) {
             Button(language.text(.cancel), role: .cancel) {}
             Button(language.text(.clear), role: .destructive) { Task { await model.clearData() } }

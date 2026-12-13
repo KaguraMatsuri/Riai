@@ -73,21 +73,34 @@ struct PaneFrames {
 
 struct PaneGrid: View {
     let model: WorkspaceModel
-    @ViewState private var split = CGPoint(x: 0.5, y: 0.5)
+    @GestureState private var resizing: CGPoint?
+    @GestureState private var moving: Move?
+
+    private struct Move {
+        let service: AIService
+        let offset: CGSize
+        let location: CGPoint
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let visible = model.visible
         GeometryReader { proxy in
-            let frames = PaneFrames(size: proxy.size, count: visible.count, stacked: model.stacked, split: split)
+            let frames = PaneFrames(size: proxy.size, count: visible.count, stacked: model.stacked,
+                                    split: resizing ?? model.split)
+            let target = moving.flatMap { move in frames.pages.firstIndex { $0.contains(move.location) } }
             ZStack(alignment: .topLeading) {
                 ForEach(Array(visible.enumerated()), id: \.element) { index, service in
                     let frame = frames.pages[index]
                     let pane = model.session(service)
                     let selected = model.selected == service
                     let multi = visible.count > 1
+                    let dragging = moving?.service == service
                     VStack(spacing: 0) {
-                        if multi { PaneHeader(model: model, session: pane, selected: selected) }
+                        if multi {
+                            PaneHeader(model: model, session: pane, selected: selected,
+                                       gesture: titleGesture(service, visible: visible, frames: frames))
+                        }
                         PageContent(model: model, session: pane)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -100,22 +113,59 @@ struct PaneGrid: View {
                                 .allowsHitTesting(false)
                         }
                     }
+                    .overlay {
+                        if target == index && !dragging {
+                            Rectangle().fill(Color.accentColor.opacity(0.12))
+                                .strokeBorder(Color.accentColor, lineWidth: 3)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .position(x: frame.midX, y: frame.midY)
-                    .transition(.opacity)
+                    .offset(dragging ? moving?.offset ?? .zero : .zero)
+                    .zIndex(dragging ? 1 : 0)
+                    .transition(.identity)
                 }
                 if let column = frames.column { divider(column, column: true, size: proxy.size) }
                 if let row = frames.row { divider(row, column: false, size: proxy.size) }
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .coordinateSpace(name: "panes")
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+            .clipped()
+            .animation(reduceMotion || visible.count == 1 ? nil : .easeOut(duration: 0.18), value: visible)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.stacked)
         }
         .background(.bar)
     }
 
+    private func titleGesture(_ service: AIService, visible: [AIService], frames: PaneFrames) -> some Gesture {
+        // Measure in the stationary grid, not in the moving header.
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("panes"))
+            .onChanged { _ in model.activate(service) }
+            .updating($moving) { value, state, _ in
+                let delta = value.translation
+                if state != nil || hypot(delta.width, delta.height) >= 5 {
+                    state = Move(service: service, offset: delta, location: value.location)
+                }
+            }
+            .onEnded { value in
+                guard visible == model.visible else { return }
+                if hypot(value.translation.width, value.translation.height) >= 5,
+                   let index = frames.pages.firstIndex(where: { $0.contains(value.location) }) {
+                    model.swap(service, with: visible[index])
+                }
+                model.activate(service)
+                model.session(service).focus()
+            }
+    }
+
     private func divider(_ rect: CGRect, column: Bool, size: CGSize) -> some View {
-        Capsule().fill(.secondary.opacity(0.38))
+        func position(_ location: CGPoint) -> CGPoint {
+            var next = model.split
+            if column { next.x = min(1, max(0, location.x / max(size.width, 1))) }
+            else { next.y = min(1, max(0, location.y / max(size.height, 1))) }
+            return next
+        }
+        return Capsule().fill(.secondary.opacity(0.38))
             .frame(width: column ? 3 : 32, height: column ? 32 : 3)
             .frame(width: rect.width, height: rect.height)
             .contentShape(Rectangle())
@@ -124,39 +174,56 @@ struct PaneGrid: View {
                 else { NSCursor.arrow.set() }
             }
             .onTapGesture(count: 2) {
-                if column { split.x = 0.5 } else { split.y = 0.5 }
+                if column { model.split.x = 0.5 } else { model.split.y = 0.5 }
             }
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("panes")).onChanged { event in
-                if column { split.x = event.location.x / max(size.width, 1) }
-                else { split.y = event.location.y / max(size.height, 1) }
-            })
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("panes"))
+                .updating($resizing) { event, state, _ in state = position(event.location) }
+                .onEnded { event in model.split = position(event.location) })
             .position(x: rect.midX, y: rect.midY)
     }
 }
 
-private struct PaneHeader: View {
+private struct PaneHeader<TitleGesture: Gesture>: View {
     let model: WorkspaceModel
     let session: BrowserSession
     let selected: Bool
+    let gesture: TitleGesture
 
     var body: some View {
         let language = model.language
         let service = session.service
-        HStack(spacing: 9) {
+        HStack(spacing: 0) {
             Button {
                 model.activate(service)
                 session.focus()
+                session.toggleSidebar()
             } label: {
-                HStack(spacing: 7) {
-                    Circle().fill(selected ? Color.accentColor : Color.secondary.opacity(0.38)).frame(width: 7, height: 7)
-                    Text(service.rawValue).fontWeight(.semibold).fixedSize()
-                    if session.title != service.rawValue {
-                        Text(session.title).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                    }
-                    Spacer(minLength: 0)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if session.loading { ProgressView().controlSize(.mini) }
+                Image(systemName: "sidebar.left")
+                    .frame(width: 30, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(PaneGlass())
+            .disabled(!session.canToggleSidebar)
+            .accessibilityLabel(service.rawValue + " · " + language.text(.toggleSidebar))
+            .help(language.text(.toggleSidebar))
+            HStack(spacing: 7) {
+                Text(service.rawValue).fontWeight(.semibold).fixedSize()
+                if session.title != service.rawValue {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text(session.title).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(gesture)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.activate(service); session.focus() }
+            .help(language.text(.dragPane))
             HStack(spacing: 2) {
                 Button(language.text(.expand), systemImage: "arrow.up.left.and.arrow.down.right") {
                     model.toggleExpand(service)
@@ -176,6 +243,7 @@ private struct PaneHeader: View {
         .frame(height: 36)
         .background(selected ? Color.accentColor.opacity(0.08) : Color.clear)
         .contextMenu {
+            Button(language.text(.signIn)) { model.activate(service); session.restartSignIn() }
             Button(language.text(.moveFirst)) { model.moveFirst(service) }
             Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? service.home) }
         }

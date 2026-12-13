@@ -63,3 +63,6 @@ moveFirst = "Mover al inicio";
 expand = "Ampliar panel";
 restoreLayout = "Restaurar vista dividida";
 hidePane = "Ocultar panel";
+resetWorkspace = "Restablecer la disposición y el zoom";
+resetSettings = "Restaurar los ajustes predeterminados";
+dragPane = "Arrastra para intercambiar paneles";

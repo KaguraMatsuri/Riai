@@ -1,2 +1,2 @@
-NSMicrophoneUsageDescription = "Permite que grok.com use el micrófono al iniciar una conversación de voz.";
-NSCameraUsageDescription = "Permite que grok.com acceda al vídeo cuando actives la cámara.";
+NSMicrophoneUsageDescription = "Permite que Riai use el micrófono al iniciar una conversación de voz.";
+NSCameraUsageDescription = "Permite que Riai acceda al vídeo cuando actives la cámara.";

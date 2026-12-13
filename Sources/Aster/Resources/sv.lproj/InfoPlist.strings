@@ -1,2 +1,2 @@
-NSMicrophoneUsageDescription = "Tillåt att grok.com använder mikrofonen när du startar ett röstsamtal.";
-NSCameraUsageDescription = "Tillåt att grok.com får åtkomst till video när du slår på kameran.";
+NSMicrophoneUsageDescription = "Tillåt att Riai använder mikrofonen när du startar ett röstsamtal.";
+NSCameraUsageDescription = "Tillåt att Riai får åtkomst till video när du slår på kameran.";

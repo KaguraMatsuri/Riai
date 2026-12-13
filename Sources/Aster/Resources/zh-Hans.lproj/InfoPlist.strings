@@ -1,2 +1,2 @@
-NSMicrophoneUsageDescription = "当你开启语音对话时，让 grok.com 使用麦克风。";
-NSCameraUsageDescription = "当你开启相机功能时，让 grok.com 获取视频。";
+NSMicrophoneUsageDescription = "当你开启语音对话时，让 Riai 使用麦克风。";
+NSCameraUsageDescription = "当你开启相机功能时，让 Riai 获取视频。";

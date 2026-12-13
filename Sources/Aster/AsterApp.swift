@@ -6,7 +6,8 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 
 @main
 struct AsterApp: App {
-    @ViewState private var session = BrowserSession()
+    @ViewState private var model = WorkspaceModel()
+    private var session: BrowserSession { model.active }
     @ViewState private var shortcut = HotKey()
     @AppStorage("menuBar") private var menuBar = false
     @AppStorage("hotKey") private var hotKey = false
@@ -15,8 +16,8 @@ struct AsterApp: App {
     var body: some Scene {
         let language = session.language
         Window("Riai", id: "main") {
-            Workspace(session: session)
-                .onChange(of: session.languageSelection, initial: true) { _, selection in
+            Workspace(model: model)
+                .onChange(of: model.languageSelection, initial: true) { _, selection in
                     StandardMenuLanguage.shared.select(selection)
                 }
                 .onChange(of: hotKey, initial: true) { _, enabled in
@@ -29,6 +30,14 @@ struct AsterApp: App {
             CommandGroup(replacing: .newItem) {
                 Button(language.text(.newChat)) { present(); session.newChat() }
                     .keyboardShortcut("n")
+            }
+            CommandMenu(language.text(.workspace)) {
+                ForEach(Array(AIService.allCases.enumerated()), id: \.element) { index, service in
+                    Button(service.rawValue) { present(); model.select(service) }
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
+                }
+                Divider()
+                LayoutCommands(model: model)
             }
             CommandMenu(language.text(.browse)) {
                 Button(language.text(.searchGrok)) {
@@ -44,9 +53,9 @@ struct AsterApp: App {
                     .keyboardShortcut("s", modifiers: [.command, .control])
                     .disabled(!session.canToggleSidebar)
                 Toggle(language.text(.useGlass), isOn: Binding(
-                    get: { session.usesGlassStyle }, set: { session.usesGlassStyle = $0 }
+                    get: { model.usesGlassStyle }, set: { model.usesGlassStyle = $0 }
                 ))
-                Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
+                Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? session.service.home) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Divider()
                 Button(language.text(.zoomIn)) { zoom(by: 0.1) }.keyboardShortcut("=")
@@ -58,13 +67,13 @@ struct AsterApp: App {
                     Button(language.text(.noFavorites)) {}.disabled(true)
                 }
                 ForEach(session.library.favorites) { link in
-                    Button(link.displayTitle(in: language)) { present(); session.navigate(link.url) }
+                    Button((AIService.matching(link.url)?.rawValue ?? "") + " · " + link.displayTitle(in: language)) { present(); model.open(link) }
                 }
             }
         }
         Settings {
-            Preferences(session: session, shortcut: shortcut)
-                .onChange(of: session.languageSelection, initial: true) { _, selection in
+            Preferences(model: model, shortcut: shortcut)
+                .onChange(of: model.languageSelection, initial: true) { _, selection in
                     StandardMenuLanguage.shared.select(selection)
                 }
         }
@@ -94,49 +103,47 @@ struct AsterApp: App {
 }
 
 struct Workspace: View {
-    let session: BrowserSession
+    let model: WorkspaceModel
+    private var session: BrowserSession { model.active }
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let language = session.language
-        ZStack {
-            Color(nsColor: .textBackgroundColor)
-            if let view = session.view {
-                BrowserSurface(view: view).id(ObjectIdentifier(view))
-            }
-            if session.view == nil {
-                ProgressView(language.text(session.clearing ? .clearingSiteData : .opening))
-            }
-            if let host = session.blockedLoginHost {
-                ContentUnavailableView {
-                    Label(language.text(.signInBlocked), systemImage: "lock.trianglebadge.exclamationmark")
-                } description: {
-                    Text(language.text(.signInBlockedDetail, inserting: host))
-                } actions: {
-                    Button(language.text(.returnToGrok)) { session.navigate(Site.home) }.buttonStyle(.borderedProminent)
-                    Button(language.text(.signInAgain)) { session.restartSignIn() }
-                }
-                .background(.regularMaterial)
-            } else if let error = session.failure {
-                ContentUnavailableView {
-                    Label(language.text(.pageUnavailable), systemImage: "network.slash")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button(language.text(.reload)) { session.retry() }.buttonStyle(.borderedProminent)
-                    Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? Site.home) }
-                }
-                .background(.regularMaterial)
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            TransferStatus(files: session.files, language: language)
-        }
+        PaneGrid(model: model)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
-                    .help(language.text(.toggleSidebar) + "  ⌃⌘S")
-                    .disabled(!session.canToggleSidebar)
+                Menu {
+                    ForEach(AIService.allCases) { service in
+                        Button {
+                            model.select(service)
+                        } label: {
+                            if model.selected == service { Label(service.rawValue, systemImage: "checkmark") }
+                            else { Text(service.rawValue) }
+                        }
+                    }
+                    Divider()
+                    Button(language.text(.signIn)) { session.restartSignIn() }
+                    Button(language.text(.openInBrowser)) {
+                        NSWorkspace.shared.open(session.shareableURL ?? session.service.home)
+                    }
+                } label: { Text(model.selected.rawValue).fontWeight(.medium) }
+                .fixedSize()
+                .help(language.text(.workspace))
+            }
+            ToolbarItem(placement: .navigation) {
+                Menu {
+                    LayoutCommands(model: model)
+                } label: {
+                    Label(language.text(.splitView), systemImage: model.expanded ? "rectangle.compress.vertical" : "rectangle.split.2x2")
+                }
+                .help(language.text(.splitView))
+            }
+            ToolbarItem(placement: .navigation) {
+                if session.service == .grok {
+                    Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
+                        .help(language.text(.toggleSidebar) + "  ⌃⌘S")
+                        .disabled(!session.canToggleSidebar)
+                }
             }
             ToolbarItemGroup(placement: .navigation) {
                 Button(language.text(.back), systemImage: "chevron.left") { session.view?.goBack() }
@@ -145,7 +152,13 @@ struct Workspace: View {
                     .disabled(!session.canGoForward)
             }
             ToolbarItem(placement: .principal) {
-                PageTitle(session: session)
+                if model.expanded {
+                    Button(language.text(.restoreLayout), systemImage: "rectangle.split.2x2") {
+                        model.toggleExpand(model.selected)
+                    }.labelStyle(.titleAndIcon)
+                } else {
+                    PageTitle(session: session)
+                }
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(language.text(.newChat), systemImage: "square.and.pencil", action: session.newChat)
@@ -164,19 +177,18 @@ struct Workspace: View {
         .navigationTitle("")
         .frame(minWidth: 810, minHeight: 525)
         .background { TitleBarDoubleClick() }
-        .task { session.start() }
         .onChange(of: colorScheme, initial: true) { _, _ in
             setStandardDockIcon()
-            session.refreshWebsiteAccent()
+            model.refreshAccent()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
-            session.refreshAutomaticLanguage()
+            model.refreshLanguage()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            session.refreshAutomaticLanguage()
+            model.refreshLanguage()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
-            session.refreshWebsiteAccent()
+            model.refreshAccent()
         }
     }
 
@@ -192,11 +204,65 @@ struct Workspace: View {
     }
 }
 
+struct PageContent: View {
+    let model: WorkspaceModel
+    let session: BrowserSession
+
+    var body: some View {
+        let language = session.language
+        ZStack {
+            Color(nsColor: .textBackgroundColor)
+            if let view = session.view {
+                BrowserSurface(view: view, model: model, service: session.service).id(ObjectIdentifier(view))
+            }
+            if session.view == nil {
+                ProgressView(language.text(session.clearing ? .clearingSiteData : .opening))
+            }
+            if let host = session.blockedLoginHost {
+                ContentUnavailableView {
+                    Label(language.text(.signInBlocked), systemImage: "lock.trianglebadge.exclamationmark")
+                } description: {
+                    Text(language.text(.signInBlockedDetail, inserting: host))
+                } actions: {
+                    Button(language.text(.returnHome)) { session.navigate(session.service.home) }.buttonStyle(.borderedProminent)
+                    Button(language.text(.signInAgain)) { session.restartSignIn() }
+                    Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.service.home) }
+                }
+                .background(.regularMaterial)
+            } else if let error = session.failure {
+                ContentUnavailableView {
+                    Label(language.text(.pageUnavailable), systemImage: "network.slash")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button(language.text(.reload)) { session.retry() }.buttonStyle(.borderedProminent)
+                    Button(language.text(.openInBrowser)) { NSWorkspace.shared.open(session.shareableURL ?? session.service.home) }
+                }
+                .background(.regularMaterial)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            TransferStatus(files: session.files, language: language)
+        }
+        .task {
+            if !model.clearing { session.start() }
+        }
+    }
+}
+
 private struct PageTitle: View {
     let session: BrowserSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if session.title == session.service.rawValue {
+            if session.loading { ProgressView().controlSize(.small) }
+        } else {
+            title
+        }
+    }
+
+    private var title: some View {
         Text(session.title)
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(1)
@@ -217,8 +283,40 @@ private struct PageTitle: View {
 
 private struct BrowserSurface: NSViewRepresentable {
     let view: WKWebView
-    func makeNSView(context: Context) -> WKWebView { view }
+    let model: WorkspaceModel
+    let service: AIService
+
+    func makeNSView(context: Context) -> WKWebView {
+        context.coordinator.observe(view, model: model, service: service)
+        return view
+    }
     func updateNSView(_ nsView: WKWebView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) { coordinator.stop() }
+
+    // Observe the native click without adding a transparent view over WebKit.
+    @MainActor final class Coordinator {
+        private var monitor: Any?
+        func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
+                [weak view, weak model] event in
+                guard let model, model.selected != service, let view, let window = view.window,
+                      event.window === window else { return event }
+                if event.type == .keyDown {
+                    if let responder = window.firstResponder as? NSView, responder.isDescendant(of: view) {
+                        model.activate(service)
+                    }
+                } else if view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                    model.activate(service)
+                }
+                return event
+            }
+        }
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
 }
 
 private struct TransferStatus: View {

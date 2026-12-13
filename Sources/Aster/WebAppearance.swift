@@ -1,42 +1,65 @@
 enum WebAppearance {
     // Use one tinted SVG background for every row. A separate mask per icon
     // was adding work to WebKit hit testing even over the conversation.
-    static let update = #"""
-    if (location.origin === 'https://grok.com') {
-        const style = document.getElementById('riai-glass-style');
-        const media = enabled ? 'all' : 'not all';
-        if (style && style.media !== media) style.media = media;
-        const root = document.documentElement;
-        if (root && root.style.getPropertyValue('--riai-system-accent') !== color) {
-            const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-                <path d="M5 12h-2a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H8l-3 2.5z"
-                    fill="none" stroke="${color}" stroke-width="1.25" stroke-linejoin="round"/>
-            </svg>`;
-            root.style.setProperty('--riai-system-accent', color);
-            root.style.setProperty('--riai-chat-icon', `url("data:image/svg+xml,${encodeURIComponent(icon)}")`);
-        }
-    }
-    """#
-
-    static func install(enabled: Bool, accent: String) -> String {
+    static func update(for service: AIService) -> String {
         #"""
+        if (\#(pageCheck(service))) {
+            const style = document.getElementById('riai-glass-style');
+            const media = enabled ? 'all' : 'not all';
+            if (style && style.media !== media) style.media = media;
+            const root = document.documentElement;
+            if (root && root.style.getPropertyValue('--riai-system-accent') !== color) {
+                const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+                    <path d="M5 12h-2a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H8l-3 2.5z"
+                        fill="none" stroke="${color}" stroke-width="1.25" stroke-linejoin="round"/>
+                </svg>`;
+                root.style.setProperty('--riai-system-accent', color);
+                root.style.setProperty('--riai-chat-icon', `url("data:image/svg+xml,${encodeURIComponent(icon)}")`);
+            }
+        }
+        """#
+    }
+
+    private static func pageCheck(_ service: AIService) -> String {
+        #"location.origin === 'https://\#(service.host)' && !/^\/(?:api\/auth|login|sign-in|signin|sign-up|signup|auth|oauth|logout|callback|sso|verify|magic-link)(?:\/|$)/i.test(location.pathname)"#
+    }
+
+    static func install(for service: AIService, enabled: Bool, accent: String) -> String {
+        let sidebar = sidebarStyle(for: service)
+        let stylesheet = palette + sidebar + popups
+        return #"""
         (() => {
-            if (location.origin !== 'https://grok.com') return;
+            if (!(\#(pageCheck(service)))) return;
             const installStyle = () => {
                 if (!document.documentElement || document.getElementById('riai-glass-style')) return;
                 const enabled = \#(enabled);
                 const color = '\#(accent)';
-                const chrome = document.createElement('style');
-                chrome.textContent = `\#(pageChrome)`;
+                const host = document.head || document.documentElement;
+                if (\#(service == .grok)) {
+                    const chrome = document.createElement('style');
+                    chrome.id = 'riai-page-style';
+                    chrome.textContent = `\#(service == .grok ? pageChrome : "")`;
+                    host.append(chrome);
+                }
                 const style = document.createElement('style');
                 style.id = 'riai-glass-style';
                 style.textContent = `\#(stylesheet)`;
-                (document.head || document.documentElement).append(chrome, style);
-                \#(update)
+                host.append(style);
+                \#(update(for: service))
             };
             installStyle();
             document.addEventListener('DOMContentLoaded', installStyle, {once:true});
         })();
+        """#
+    }
+
+    static func remove(for service: AIService) -> String {
+        #"""
+        if (location.origin !== 'https://\#(service.host)' || (\#(pageCheck(service)))) return;
+        document.getElementById('riai-glass-style')?.remove();
+        document.getElementById('riai-page-style')?.remove();
+        document.documentElement?.style.removeProperty('--riai-system-accent');
+        document.documentElement?.style.removeProperty('--riai-chat-icon');
         """#
     }
 
@@ -58,7 +81,7 @@ enum WebAppearance {
     // Grok removes aria-controls when collapsed, but keeps the keyboard shortcut.
     private static let sidebarToggle = #"button:is([aria-controls="app-sidebar"], [aria-keyshortcuts~="Meta+B"])"#
 
-    private static let stylesheet = #"""
+    private static let palette = #"""
     :root {
         --riai-accent: var(--riai-system-accent, #007aff);
         --riai-ink: light-dark(#202024, #f3f3f6);
@@ -82,6 +105,9 @@ enum WebAppearance {
         }
     }
 
+    """#
+
+    private static let grokSidebar = #"""
     /* The desktop panel sits next to the conversation. Keep the highlights
        static so scrolling and resizing don't sample a window-height backdrop. */
     :where(aside#app-sidebar) { position: relative; }
@@ -214,6 +240,54 @@ enum WebAppearance {
         }
     }
 
+    """#
+
+    // Style only the site's own navigation surface. In compact panels the site
+    // may replace its sidebar with a drawer. Its positioning remains untouched.
+    private static func sidebarStyle(for service: AIService) -> String {
+        let selector: String
+        switch service {
+        case .chatGPT:
+            selector = #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, [data-testid="sidebar"], [data-testid="history-sidebar"]"#
+        case .gemini:
+            selector = "bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id=side-navigation]"
+        case .claude:
+            selector = #"[data-testid="menu-sidebar"], [data-testid="sidebar"], [data-testid="sidebar-nav"], :is(aside, nav):has(a[href="/new"])"#
+        case .grok: return grokSidebar
+        }
+        return #"""
+        :root { accent-color: var(--riai-accent); }
+        :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
+        :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
+        :is(\#(selector)) {
+            background: linear-gradient(155deg, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent 45%),
+                light-dark(#f0f1f6, #232329) !important;
+            border-radius: 0 18px 18px 0 !important;
+            box-shadow: inset -1px 0 light-dark(#00000010, #ffffff16);
+            scrollbar-width: thin;
+        }
+        :is(\#(selector)) :is(a, button, [role="button"]) {
+            border-radius: 12px !important;
+        }
+        :is(\#(selector)) :is(a, button, [role="button"]):hover {
+            background-color: var(--riai-hover) !important;
+        }
+        :is(\#(selector)) :is([aria-current="page"], [aria-selected="true"]) {
+            background-color: color-mix(in srgb, var(--riai-accent) 18%, transparent) !important;
+        }
+        @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+            :is(\#(selector)) { background: light-dark(#f4f4f7, #242427) !important; }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            :where(\#(selector)) :where(a, button) { transition: background-color 105ms ease-out; }
+        }
+        """#
+    }
+
+    private static let popups = #"""
+    @media (max-width: 760px) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+        :root { --riai-blur: saturate(130%) blur(9px); }
+    }
     /* Match the surface, not its portal, focus guards, backdrop or positioning
        wrapper. A list of results inside a dialog shares the dialog's glass. */
     :root :is(
@@ -309,7 +383,19 @@ enum WebAppearance {
     [...fallback].find(available)?.click();
     """#
 
-    static let newChat = #"""
+    static func newChat(for service: AIService) -> String {
+        if service == .grok { return grokNewChat }
+        return #"""
+        if (!(\#(pageCheck(service)))) return;
+        const link = document.querySelector('nav a[href="\#(service.home.path)"], aside a[href="\#(service.home.path)"]');
+        if (!link || link.href !== '\#(service.home.absoluteString)' || link.target === '_blank') return false;
+        if (link.closest('[inert], [aria-disabled=true]')) return;
+        link.click();
+        return true;
+        """#
+    }
+
+    private static let grokNewChat = #"""
     if (location.origin !== 'https://grok.com') return;
     const button = document.querySelector('aside#app-sidebar button[aria-keyshortcuts~="Meta+J"]');
     if (!button) return false;

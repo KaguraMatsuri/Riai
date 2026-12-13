@@ -1,6 +1,6 @@
 # Riai
 
-个人自用的 macOS 客户端。使用 SwiftUI、AppKit 和系统 WebKit 打开 [grok.com](https://grok.com/)，无需开发者 API 密钥。Riai 与 Grok 官方无隶属关系。
+个人自用的 macOS 客户端。使用 SwiftUI、AppKit 和系统 WebKit。启动时只打开 [Grok](https://grok.com/)，可切换或同时显示 [ChatGPT](https://chatgpt.com/)、[Gemini](https://gemini.google.com/app) 和 [Claude](https://claude.ai/new)。各站点使用网页账号，无需开发者 API 密钥。Riai 与各服务提供方无隶属关系。
 
 ## 运行
 
@@ -11,7 +11,9 @@ Scripts/package.sh
 open dist/Riai.app
 ```
 
-也可以打开 `dist/Riai.dmg`，把 Riai 拖入应用程序文件夹。使用本地临时签名，未公证。首次使用请在网页中登录 Grok 账号。WebKit 使用独立的持久化网站数据，无法直接继承 Safari 的登录状态。
+也可以打开 `dist/Riai.dmg`，把 Riai 拖入应用程序文件夹。使用本地临时签名，未公证。首次使用请在对应官网登录。Grok 沿用旧版登录数据，另外三个站点各有独立的持久化 WebKit 存储。
+
+服务菜单提供「登录」和「在浏览器中打开」。[Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server#authorization-errors) 可能拒绝内嵌浏览器。遇到限制时，可以在网站提供的其他登录方式中选择原账号支持的方式，或者在系统浏览器中继续使用。浏览器登录状态不会自动同步到 Riai。
 
 macOS 26 及更新系统使用分层图标，macOS 15 使用标准图标。具备 Xcode 26 或更新版本的 `actool` 时，打包脚本会编译 `Packaging/Riai.icon`。仅使用 Command Line Tools 时，脚本会打入仓库中的 `Packaging/Assets.car`。它沿用 MT-Aigis 的分层结构，角色图层及标准图标的各尺寸均已换成 Riai。
 
@@ -21,10 +23,16 @@ macOS 26 及更新系统使用分层图标，macOS 15 使用标准图标。具�
 
 ## 使用
 
+- 在工具栏左侧选择 AI，或按 ⌘1 至 ⌘4。选择已显示的 AI 会定位到它，选择其他 AI 会替换当前面板。
+- 打开旁边的分屏菜单添加站点或显示全部。两个面板可以左右或上下排列，三个时第一块独占左列，四个时使用四宫格。每个站点最多显示一次。拖动分隔线调整大小，双击分隔线恢复等分。
+- 点击网页或面板标题选中面板。工具栏、键盘快捷键和收藏操作跟随选中项。分屏菜单可以将站点移到首位。点击面板右上角的放大按钮临时单独显示，点击工具栏「恢复分屏」返回。隐藏按钮保留当前网页，重新添加时复用。
+- 同一窗口内的输入、上传和发送由各网站独立处理。Riai 不会转发其他面板中的消息或自动代发。切换时保留已打开的页面，后台交给 WebKit 限制调度。退出应用或网页进程被系统回收时，未保存草稿可能丢失。
+
 | 操作 | 快捷键 |
 | --- | --- |
-| 新对话 | ⌘N |
-| 收起或展开当前侧栏 | 左上角侧栏按钮或 ⌃⌘S |
+| Grok、ChatGPT、Gemini、Claude | ⌘1、⌘2、⌘3、⌘4 |
+| 在当前面板新建对话 | ⌘N |
+| 收起或展开 Grok 侧栏 | 左上角侧栏按钮或 ⌃⌘S |
 | 打开 Grok 搜索 | ⇧⌘F 或聚焦网页后按 ⌘K |
 | 收藏或移除当前对话、项目 | ⌘D |
 | 后退、前进、重新载入 | ⌘[、⌘]、⌘R |
@@ -35,20 +43,21 @@ macOS 26 及更新系统使用分层图标，macOS 15 使用标准图标。具�
 
 - 双击主窗口标题栏空白处可铺满当前屏幕的可用区域。再次双击可恢复此前的位置和大小。窗口缩放动画遵循 macOS 的「减少动态效果」设置。跨屏或可用区域改变后，恢复时会尽量让窗口保持在屏幕内。若系统直接以最大化尺寸启动且没有此前尺寸记录，首次还原使用居中窗口。
 - Riai 使用 macOS 的浅色、深色和强调色。Grok 网页的主题设为「系统」时也会随系统切换，部分网页强调色使用 macOS 的颜色。
-- Riai 默认用 CSS 为 Grok 原有侧栏、菜单和弹窗应用 Liquid Glass 风格，跟随网页明暗主题和 macOS 强调色。用 macOS 顶栏按钮收放侧栏，网页左上角保留搜索。可在「浏览」菜单或设置中关闭「使用 Riai 的玻璃样式」，当前页面和输入草稿会保留。
+- Riai 默认用 CSS 为各网站原有侧栏、菜单和弹窗应用 Liquid Glass 风格，跟随网页明暗主题和 macOS 强调色。Grok 使用 macOS 顶栏按钮收放侧栏，网页左上角保留搜索。其余网站保留网页自己的开关。可在「浏览」菜单或设置中关闭「使用 Riai 的玻璃样式」，当前页面和输入草稿会保留。
 - 样式根据 HTML 弹窗元素、ARIA 角色和浮层标记自动匹配后续打开的菜单、搜索框、确认对话框和提示。网页控制定位、焦点和操作。Grok 改用自定义结构时，相关窗口可能需要补充样式规则。
-- 「本机收藏」菜单显示已收藏的对话和项目。收藏包含标题与网址，存入当前 macOS 用户的本机偏好，在更换 Grok 账号后仍可见。最近访问记录只驻留内存。网页自身使用 Cookie 和缓存。设置中的清除操作会移除本机收藏和客户端网站数据，保留云端对话。
+- 「本机收藏」菜单显示已收藏的对话和项目。收藏包含标题与网址，存入当前 macOS 用户的本机偏好，在更换站点账号后仍可见。最近访问记录只驻留内存。网页自身使用 Cookie 和缓存。设置中的清除操作会移除本机收藏和全部四个站点的客户端网站数据，保留云端对话。
 - 语音及视频使用网页提供的功能，按需请求系统权限。文件由系统面板选择和保存。若站点验证或登录不兼容，可使用「浏览」菜单切换到系统浏览器。网址分享不会创建公开的会话副本。
 
 ## 验证
 
 ```sh
 Scripts/test.sh
-ASTER_LIVE_TEST=1 Scripts/test.sh -c release
+RIAI_LIVE_TEST=1 ASTER_LIVE_TEST=1 Scripts/test.sh -c release
+ASTER_BENCH=split Scripts/test.sh -c release --filter Benchmarks.splitWorkspace
 Scripts/benchmark.sh
 ```
 
-测试脚本会为缺少自动插件发现的 Command Line Tools 指定其自带的 Swift Testing 插件。默认测试使用本地 HTML 和临时网站存储。联网检查只验证未登录首页的可见输入控件和邮箱登录入口，不填写任何信息。
+测试脚本会为缺少自动插件发现的 Command Line Tools 指定其自带的 Swift Testing 插件。默认网页测试使用本地 HTML 和临时网站存储，另行检查持久存储标识。联网检查使用临时会话，只验证公开首页及登录入口，不填写任何账号信息。分屏基准记录加载 1 至 4 个模拟页面时的测试宿主占用，并确认放大和恢复后仍是原有四个网页。
 
 基准测试为纯 WKWebView、Riai 默认网页和 Riai 玻璃样式各启动一个 Release 测试进程。使用 1260 × 820 离屏窗口、500 个模拟内容块和 100 个导航条目，执行 100 次单页路由与标题变更，随后测量 5 秒空闲 CPU。输出的 layout 是首次离屏布局用时，hostMiB 是测试宿主物理内存占用，JSroundtripP95ms 包含网页脚本往返。结果不能推算实际冷启动、云端首字延迟或屏幕帧率。脚本还按 PID 列出运行期间新增的 WebKit 辅助进程 RSS，可能包含并发启动的其他网页，应单独核对归属，避免与宿主的物理内存占用相加。
 
@@ -56,13 +65,17 @@ Scripts/benchmark.sh
 
 ## 实现与验证记录
 
-主窗口使用一个持久的 WKWebView。Riai 在网页加载时为 Grok 原有侧栏加入样式。网页继续管理侧栏及其菜单。侧栏按钮和搜索快捷键触发网页现有控件，本机收藏由 Riai 单独保存。
+主窗口按需创建最多四个 WKWebView。Riai 在网页加载时为原有侧栏加入样式。网页继续管理侧栏及其菜单，本机收藏由 Riai 单独保存。
 
 | 文件 | 职责与取舍 |
 | --- | --- |
 | `Package.swift` | 用 SwiftPM 声明 macOS 15 可执行目标与测试目标，不需额外运行时依赖。 |
 | `.gitignore` | 排除本机 SwiftPM 缓存、打包产物与 Finder 元数据，构建产物可从源码重新生成。 |
 | `Sources/Aster/AsterApp.swift` | 使用 SwiftUI 场景、原生工具栏与菜单。通过 NSViewRepresentable 挂载已有浏览器，视图更新不会触发网页重载。 |
+| `Sources/Aster/AIService.swift` | 声明站点入口、允许的登录域名及固定的 WebKit 存储标识。 |
+| `Sources/Aster/WorkspaceModel.swift` | 管理站点顺序、选中项、临时放大、共享偏好和清除操作。 |
+| `Sources/Aster/PaneGrid.swift` | 布局面板和拖动分隔线。macOS 26 起面板按钮使用系统玻璃效果，macOS 15 使用原生材质。 |
+| `Tests/AsterTests/WorkspaceTests.swift` | 检查登录与收藏隔离、四窗布局、点击切换、样式和草稿保留。 |
 | `Sources/Aster/WindowZoom.swift` | 使用窗口本地事件检测标题栏双击，排除交互控件、全屏及附属面板。仅在当前窗口生命周期中记录还原尺寸和坐标。 |
 | `Sources/Aster/BrowserSession.swift` | 用 WebKit 公开委托和 KVO 处理导航、网站存储、登录弹窗、媒体权限和页面状态。只为弹窗暂建额外浏览器。 |
 | `Sources/Aster/Library.swift` | 在主线程合并受限网址与标题，清除查询参数，限定访问记录数量。小规模显式收藏使用 UserDefaults，省去数据库迁移。 |

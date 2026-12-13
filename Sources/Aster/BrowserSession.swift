@@ -5,6 +5,7 @@ import os
 
 @MainActor @Observable
 final class BrowserSession: NSObject, WKNavigationDelegate {
+    let service: AIService
     let library: Library
     let defaults: UserDefaults
     let files = FileTransfers()
@@ -20,7 +21,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private(set) var view: WKWebView?
     private(set) var current: SidebarLink?
     private(set) var url: URL?
-    private var pageTitle = "Grok"
+    private var pageTitle: String
     private var showsSignInTitle = false
     var title: String { showsSignInTitle ? language.text(.signIn) : pageTitle }
     private(set) var canGoBack = false
@@ -40,23 +41,24 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
     private(set) var blockedLoginHost: String?
-    var canToggleSidebar: Bool {
-        committed && !clearing && failure == nil && blockedLoginHost == nil && url.map(Site.destination) == .web
+    var canToggleSidebar: Bool { service == .grok && canUsePage }
+    private var canUsePage: Bool {
+        committed && !clearing && failure == nil && blockedLoginHost == nil && url.map(service.destination) == .web
     }
 
     func newChat() {
-        guard canToggleSidebar, let view, let source = view.url, source == url else {
-            navigate(Site.home)
+        guard canUsePage, let view, let source = view.url, source == url else {
+            navigate(service.home)
             return
         }
-        // Prefer Grok's own SPA action. A missing control is safe to fall back
+        // Prefer the site's own SPA action. A missing control is safe to fall back
         // from, but a navigation that interrupted the callback may have succeeded.
-        view.callAsyncJavaScript(WebAppearance.newChat, arguments: [:], in: nil, in: .defaultClient) {
+        view.callAsyncJavaScript(WebAppearance.newChat(for: service), arguments: [:], in: nil, in: .defaultClient) {
             [weak self, weak view] result in
             guard case .success(let clicked) = result, clicked as? Bool == false,
-                  let self, let view, self.view === view, self.canToggleSidebar,
+                  let self, let view, self.view === view, self.canUsePage,
                   view.url == source else { return }
-            self.navigate(Site.home)
+            self.navigate(self.service.home)
         }
     }
 
@@ -84,7 +86,13 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
 
-    @ObservationIgnored private let dataStore: WKWebsiteDataStore
+    @ObservationIgnored private var profile: WKWebsiteDataStore?
+    private var dataStore: WKWebsiteDataStore {
+        if let profile { return profile }
+        let store = service.websiteDataStore()
+        profile = store
+        return store
+    }
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var updateQueued = false
     @ObservationIgnored private var pendingTitle: Task<Void, Never>?
@@ -98,10 +106,13 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
     private static let trace = OSSignposter(subsystem: "local.matsuri.Aster", category: "Navigation")
 
-    init(dataStore: WKWebsiteDataStore = .default(), defaults: UserDefaults = .standard) {
-        self.dataStore = dataStore
+    init(service: AIService = .grok, dataStore: WKWebsiteDataStore? = nil, defaults: UserDefaults = .standard,
+         library: Library? = nil) {
+        self.service = service
+        self.pageTitle = service.rawValue
+        self.profile = dataStore
         self.defaults = defaults
-        self.library = Library(defaults: defaults)
+        self.library = library ?? Library(defaults: defaults)
         self.languageSelection = defaults.string(forKey: "appLanguage").flatMap(AppLanguage.init(rawValue:)) ?? .automatic
         self.automaticLanguage = Self.detectLanguage(defaults)
         self.usesGlassStyle = (defaults.object(forKey: "styleSidebar") as? Bool) ?? true
@@ -117,14 +128,17 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             let detected = Self.detectLanguage(defaults)
             if detected != automaticLanguage { automaticLanguage = detected }
         }
-        popup?.title = language.text(.continueSignIn)
+        popup?.title = service.rawValue + " · " + language.text(.continueSignIn)
     }
 
-    func start(at destination: URL? = Site.home) {
+    func start() { start(at: service.home) }
+
+    func start(at destination: URL?) {
         guard view == nil, !clearing else { return }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.preferences.inactiveSchedulingPolicy = .throttle
         appliedAccent = websiteAccent(in: NSApplication.shared.effectiveAppearance)
         configurePageScripts(configuration.userContentController)
         let browser = WKWebView(frame: .zero, configuration: configuration)
@@ -157,7 +171,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     private func configurePageScripts(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
-        let script = WebAppearance.install(enabled: usesGlassStyle, accent: appliedAccent)
+        let script = WebAppearance.install(for: service, enabled: usesGlassStyle, accent: appliedAccent)
         controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
             forMainFrameOnly: true, in: .defaultClient))
     }
@@ -182,8 +196,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         } else if !force {
             return
         }
-        guard committed, let url = view.url, Site.destination(url) == .web else { return }
-        view.callAsyncJavaScript(WebAppearance.update,
+        guard committed, let url = view.url, service.destination(url) == .web else { return }
+        view.callAsyncJavaScript(WebAppearance.update(for: service),
             arguments: ["enabled": usesGlassStyle, "color": accent], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
@@ -205,7 +219,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         lastCommitted = nil
         current = nil
         url = nil
-        pageTitle = "Grok"
+        pageTitle = service.rawValue
         showsSignInTitle = false
         canGoBack = false
         canGoForward = false
@@ -213,18 +227,18 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         pageFailure = nil
     }
 
-    func clearData() async {
-        guard !clearing else { return }
+    func beginClearing() {
         clearing = true
         shutDown()
-        library.clearAll()
+    }
+
+    func removeWebsiteData() async {
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         clearing = false
-        start()
     }
 
     func navigate(_ target: URL) {
-        guard Site.destination(target) == .web, let view else { return }
+        guard service.destination(target) == .web, let view else { return }
         blockedLoginHost = nil
         if current?.url == target, failure == nil, !view.isLoading { focus(); return }
         pageFailure = nil
@@ -240,7 +254,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         if blockedLoginHost != nil { restartSignIn(); return }
         pageFailure = nil
         if let view, view.url != nil, view.reload() != nil { return }
-        navigate(lastCommitted ?? Site.home)
+        navigate(lastCommitted ?? service.home)
     }
 
     func restartSignIn() {
@@ -248,7 +262,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         closePopup()
         blockedLoginHost = nil
         pageFailure = nil
-        view?.load(URLRequest(url: Site.signIn))
+        view?.load(URLRequest(url: service.signIn))
     }
 
     func focus() {
@@ -257,7 +271,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     var shareableURL: URL? {
         if let current { return current.url }
-        if url == Site.imagine || url == Site.home { return url }
+        if (service == .grok && url == Site.imagine) || url == service.home { return url }
         return nil
     }
 
@@ -269,11 +283,21 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
         loading = view.isLoading
+        let previous = url
         url = view.url
-        guard let url, Site.destination(url) == .web else {
+        // A single-page login can change routes without rerunning document-start scripts.
+        if committed, let previous, let url, previous.path != url.path,
+           previous.host() == service.host, url.host() == service.host,
+           service.destination(previous) != service.destination(url) {
+            let script = service.destination(url) == .web
+                ? WebAppearance.install(for: service, enabled: usesGlassStyle, accent: appliedAccent)
+                : WebAppearance.remove(for: service)
+            view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
+        }
+        guard let url, service.destination(url) == .web else {
             current = nil
             showsSignInTitle = url != nil
-            if let url, Site.destination(url) == .account { library.clearRecent() }
+            if let url, service.destination(url) == .account { library.clearRecent(for: service) }
             return
         }
         guard committed, failure == nil else {
@@ -295,9 +319,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             }
             return
         }
-        let name = Site.title(title)
+        let name = Site.title(title, for: service)
         showsSignInTitle = false
-        pageTitle = name.isEmpty ? "Grok" : name
+        pageTitle = name.isEmpty ? service.rawValue : name
         current = SidebarLink(url, name)
         if let current { library.visit(current) }
         lastCommitted = url
@@ -329,7 +353,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let url = webView.url, Site.destination(url) == .web {
+        if let url = webView.url, service.destination(url) == .web {
             signingIn.remove(ObjectIdentifier(webView))
         }
         guard webView === view else { return }
@@ -340,9 +364,16 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     private func failed(_ webView: WKWebView, _ error: Error) {
-        guard webView === view else { return }
-        finishInterval()
         let nsError = error as NSError
+        guard webView === view else {
+            if webView === popup?.contentView, nsError.code != NSURLErrorCancelled,
+               !(nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+                blockedLoginHost = webView.url?.host() ?? service.host
+                closePopup()
+            }
+            return
+        }
+        finishInterval()
         if (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) ||
             (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
             if !webView.isLoading, lastCommitted != nil, webView.url == lastCommitted {
@@ -373,7 +404,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let target = action.request.url else { return .cancel }
         let source = action.sourceFrame.securityOrigin
-        let fromSite = source.protocol == "https" && source.host == "grok.com" && [0,443].contains(source.port)
+        let fromSite = source.protocol == "https" && source.host == service.host && [0,443].contains(source.port)
         if action.shouldPerformDownload && fromSite && ["https", "blob", "data"].contains(target.scheme) {
             return .download
         }
@@ -382,14 +413,15 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
         if target.absoluteString == "about:blank" { return .allow }
         if target.scheme == "blob" && fromSite { return .allow }
-        switch Site.destination(target) {
+        switch service.destination(target) {
         case .web: return .allow
         case .account:
             if action.targetFrame?.isMainFrame == true { signingIn.insert(ObjectIdentifier(webView)) }
             return .allow
         case .external:
-            let login = signingIn.contains(ObjectIdentifier(webView)) || webView.url.map(Site.destination) == .account
-            if login && action.navigationType != .linkActivated {
+            let login = signingIn.contains(ObjectIdentifier(webView)) || webView.url.map(service.destination) == .account
+                || popup?.contentView === webView
+            if login {
                 // Do not forward an OAuth redirect or expose its query string in the UI.
                 blockedLoginHost = target.host()
                 if popup?.contentView === webView { closePopup() }
@@ -422,11 +454,11 @@ extension BrowserSession: WKUIDelegate {
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard navigationAction.targetFrame == nil, let target = navigationAction.request.url,
               webView === view else { return nil }
-        if Site.destination(target) == .web && navigationAction.navigationType == .linkActivated {
+        if service.destination(target) == .web && navigationAction.navigationType == .linkActivated {
             navigate(target)
             return nil
         }
-        guard Site.destination(target) == .account || Site.destination(target) == .web ||
+        guard service.destination(target) == .account || service.destination(target) == .web ||
                 target.absoluteString == "about:blank" else { return nil }
         closePopup()
         let child = WKWebView(frame: .zero, configuration: configuration)
@@ -435,7 +467,7 @@ extension BrowserSession: WKUIDelegate {
         let dialog = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 700),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         dialog.isReleasedWhenClosed = false
-        dialog.title = language.text(.continueSignIn)
+        dialog.title = service.rawValue + " · " + language.text(.continueSignIn)
         dialog.contentView = child
         dialog.center()
         popup = dialog
@@ -475,7 +507,8 @@ extension BrowserSession: WKUIDelegate {
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         guard webView === view, frame.isMainFrame, origin.protocol == "https",
-              origin.host == "grok.com", [0, 443].contains(origin.port) else { return .deny }
+              origin.host == service.host, [0, 443].contains(origin.port),
+              webView.url.map(service.destination) == .web, webView.window != nil else { return .deny }
         return .prompt
     }
 

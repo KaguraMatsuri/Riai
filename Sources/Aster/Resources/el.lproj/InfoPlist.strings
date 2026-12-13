@@ -1,2 +1,2 @@
-NSMicrophoneUsageDescription = "Επιτρέψτε στο grok.com να χρησιμοποιεί το μικρόφωνο όταν ξεκινάτε μια φωνητική συνομιλία.";
-NSCameraUsageDescription = "Επιτρέψτε στο grok.com την πρόσβαση σε βίντεο όταν ενεργοποιείτε την κάμερα.";
+NSMicrophoneUsageDescription = "Επιτρέψτε στο Riai να χρησιμοποιεί το μικρόφωνο όταν ξεκινάτε μια φωνητική συνομιλία.";
+NSCameraUsageDescription = "Επιτρέψτε στο Riai την πρόσβαση σε βίντεο όταν ενεργοποιείτε την κάμερα.";

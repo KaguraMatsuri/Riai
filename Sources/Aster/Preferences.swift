@@ -1,17 +1,17 @@
 import SwiftUI
 
 struct Preferences: View {
-    @Bindable var session: BrowserSession
+    @Bindable var model: WorkspaceModel
     let shortcut: HotKey
     @AppStorage("menuBar") private var menuBar = false
     @AppStorage("hotKey") private var hotKey = false
     @ViewState private var confirmReset = false
 
     var body: some View {
-        let language = session.language
+        let language = model.language
         Form {
             Section {
-                Picker(language.text(.language), selection: $session.languageSelection) {
+                Picker(language.text(.language), selection: $model.languageSelection) {
                     Text(language.text(.followSystem)).tag(AppLanguage.automatic)
                     ForEach(AppLanguage.allCases.filter { $0 != .automatic }) { option in
                         Text(option.nativeName).tag(option)
@@ -26,21 +26,21 @@ struct Preferences: View {
                 }
             }
             Section {
-                Toggle(language.text(.useGlass), isOn: $session.usesGlassStyle)
+                Toggle(language.text(.useGlass), isOn: $model.usesGlassStyle)
             } header: { Text(language.text(.webAppearance)) }
             Section(language.text(.localData)) {
-                LabeledContent(language.text(.recentVisits), value: session.library.recent.count.formatted(.number.locale(language.locale)))
-                Button(language.text(.clearRecent)) { session.library.clearRecent() }
-                    .disabled(session.library.recent.isEmpty)
+                LabeledContent(language.text(.recentVisits), value: model.library.recent.count.formatted(.number.locale(language.locale)))
+                Button(language.text(.clearRecent)) { model.library.clearRecent() }
+                    .disabled(model.library.recent.isEmpty)
                 Button(language.text(.resetSiteData), role: .destructive) { confirmReset = true }
-                    .disabled(session.clearing || session.files.active > 0)
+                    .disabled(model.clearing || model.downloading)
             }
         }
         .formStyle(.grouped)
         .frame(width: 500, height: 520)
         .alert(language.text(.confirmReset), isPresented: $confirmReset) {
             Button(language.text(.cancel), role: .cancel) {}
-            Button(language.text(.clear), role: .destructive) { Task { await session.clearData() } }
+            Button(language.text(.clear), role: .destructive) { Task { await model.clearData() } }
         } message: {
             Text(language.text(.resetDetail))
         }

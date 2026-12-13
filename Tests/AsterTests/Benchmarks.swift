@@ -42,7 +42,8 @@ struct Benchmarks {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let browser: WKWebView
-        let session = BrowserSession(dataStore: .nonPersistent(), defaults: defaults)
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        let session = model.active
         defer { session.shutDown() }
         if mode == "bare" {
             let config = WKWebViewConfiguration()
@@ -53,7 +54,7 @@ struct Benchmarks {
             session.start(at: nil)
             browser = try #require(session.view)
             session.usesGlassStyle = mode == "styled"
-            window.contentView = NSHostingView(rootView: Workspace(session: session))
+            window.contentView = NSHostingView(rootView: Workspace(model: model))
         }
         let host = try #require(window.contentView)
         host.layoutSubtreeIfNeeded()
@@ -101,5 +102,48 @@ struct Benchmarks {
         try await Task.sleep(for: .seconds(5))
         let cpuPercent = 100 * Double(clock() - cpuStart) / Double(CLOCKS_PER_SEC) / (ProcessInfo.processInfo.systemUptime - idleAt)
         print("BENCH \(mode) layout=\(initial) hostMiB=\(baseline)->\(footprint) idleCPU%=\(cpuPercent) JSroundtripP95ms=\(milliseconds.sorted()[94])")
+    }
+}
+
+extension Benchmarks {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_BENCH"] == "split"))
+    func splitWorkspace() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: Workspace(model: model))
+        let blocks = String(repeating: "<article><h3>Test</h3><pre>let answer = 42</pre></article>", count: 500)
+        var original: [WKWebView] = []
+        for service in AIService.allCases {
+            let pane = model.session(service)
+            pane.start(at: nil)
+            let view = try #require(pane.view)
+            original.append(view)
+            if service == .grok { window.contentView = host } else { model.add(service) }
+            view.loadHTMLString("<title>Ready</title><textarea>draft</textarea>" + blocks, baseURL: service.home)
+            try await wait { pane.title == "Ready" && view.window === window && !view.isLoading }
+            try await Task.sleep(for: .milliseconds(350))
+            let windows = AIService.allCases.compactMap { model.session($0).view }
+            #expect(windows.count == model.order.count)
+            print("SPLIT visible=\(windows.count) hostMiB=\(try footprintMiB())")
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let initial = clock()
+        try await Task.sleep(for: .seconds(3))
+        let cpu = 100 * Double(clock() - initial) / Double(CLOCKS_PER_SEC) / (ProcessInfo.processInfo.systemUptime - start)
+        model.toggleExpand(.grok)
+        try await wait { original.dropFirst().allSatisfy { $0.window == nil } }
+        model.toggleExpand(.grok)
+        try await wait { original.allSatisfy { $0.window === window } }
+        let restored = AIService.allCases.compactMap { model.session($0).view }
+        #expect(restored == original)
+        print("SPLIT idleHostCPU%=\(cpu) restored=\(restored.count) hostMiB=\(try footprintMiB())")
     }
 }

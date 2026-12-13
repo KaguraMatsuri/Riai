@@ -9,50 +9,34 @@ enum Site {
     enum Destination { case web, account, external, block }
 
     static func destination(_ url: URL) -> Destination {
-        guard let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-              let host = url.host()?.lowercased(), !host.isEmpty, url.user == nil, url.password == nil
-        else { return .block }
-        guard scheme == "https", url.port == nil || url.port == 443 else { return .external }
-        switch host {
-        case "grok.com":
-            let first = url.pathComponents.dropFirst().first?.lowercased()
-            if let first, ["login", "sign-in", "sign-up", "auth", "oauth", "logout", "callback"].contains(first) {
-                return .account
-            }
-            return .web
-        // Shared sign-in can visit each service's authentication host before returning to Grok.
-        // https://docs.grok.com/x-subscription/sign-in-domains
-        case "accounts.x.ai", "accounts.spacexsi.com", "auth.grok.com",
-             "auth.grokusercontent.com", "auth.grokipedia.com", "appleid.apple.com", "account.apple.com":
-            return .account
-        case "x.com", "api.x.com", "twitter.com", "api.twitter.com":
-            if ["/i/oauth", "/oauth/", "/i/flow/login", "/login"].contains(where: url.path.hasPrefix) {
-                return .account
-            }
-            return .external
-        default: return .external
-        }
+        AIService.grok.destination(url)
     }
 
     // Only retain known resource paths. Never persist authentication queries or fragments.
     static func item(_ url: URL) -> (url: URL, kind: SidebarLink.Kind)? {
-        guard destination(url) == .web else { return nil }
+        guard let service = AIService.matching(url) else { return nil }
         let parts = url.pathComponents
         guard parts.count == 3, parts[2].wholeMatch(of: /[a-zA-Z0-9_-]{6,128}/) != nil else { return nil }
         let kind: SidebarLink.Kind
-        switch parts[1] {
-        case "c", "chat": kind = .chat
-        case "project", "projects": kind = .project
+        switch (service, parts[1]) {
+        case (.grok, "c"), (.grok, "chat"), (.chatGPT, "c"), (.gemini, "app"), (.claude, "chat"):
+            kind = .chat
+        case (.grok, "project"), (.grok, "projects"), (.claude, "project"):
+            kind = .project
         default: return nil
         }
-        let clean = home.appending(path: parts[1]).appending(path: parts[2])
+        let clean = URL(string: "https://\(service.host)/\(parts[1])/\(parts[2])")!
         guard url.path == clean.path else { return nil }
         return (clean, kind)
     }
 
-    static func title(_ source: String?) -> String {
+    static func title(_ source: String?, for service: AIService = .grok) -> String {
         let plain = (source ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        let cleaned = plain.replacing(/\s+[-–—|]\s+Grok$/, with: "")
+        var cleaned = plain
+        for separator in [" - ", " – ", " — ", " | "] {
+            let suffix = separator + service.rawValue
+            if plain.hasSuffix(suffix) { cleaned = String(plain.dropLast(suffix.count)) }
+        }
         return String(cleaned.prefix(150))
     }
 }
@@ -79,8 +63,9 @@ struct SidebarLink: Identifiable, Equatable, Codable, Sendable {
         guard let url, let item = Site.item(url) else { return nil }
         self.url = item.url
         kind = item.kind
-        let name = Site.title(title)
-        let isUntitled = name.isEmpty || name == "Grok"
+        guard let service = AIService.matching(item.url) else { return nil }
+        let name = Site.title(title, for: service)
+        let isUntitled = name.isEmpty || name == service.rawValue
         self.title = isUntitled ? Self.untitled(kind) : name
         self.usesPlaceholder = isUntitled
     }
@@ -116,7 +101,10 @@ final class Library {
         defaults.set(try? JSONEncoder().encode(favorites), forKey: Self.key)
     }
 
-    func clearRecent() { recent.removeAll() }
+    func clearRecent(for service: AIService? = nil) {
+        if let service { recent.removeAll { $0.url.host() == service.host } }
+        else { recent.removeAll() }
+    }
 
     func clearAll() {
         recent.removeAll()

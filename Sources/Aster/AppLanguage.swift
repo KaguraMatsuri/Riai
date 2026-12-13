@@ -90,10 +90,11 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 
 enum AppText: String, CaseIterable {
     case language, followSystem
+    case workspace, splitView, addPane, showAll, stack, sideBySide, moveFirst, expand, restoreLayout, hidePane
     case newChat, browse, searchGrok, back, forward, reload, toggleSidebar, useGlass
     case openInBrowser, zoomIn, zoomOut, actualSize, localFavorites, noFavorites
     case showApp, settings, quit, opening, clearingSiteData, signInBlocked, signInBlockedDetail
-    case returnToGrok, signInAgain, pageUnavailable, removeFavorite, addFavorite, shareAddress, shareHelp
+    case returnHome, signInAgain, pageUnavailable, removeFavorite, addFavorite, shareAddress, shareHelp
     case activeDownloads, showInFinder, close, savedFile, saveFailed, downloadFailed
     case quickAccess, showInMenuBar, useHotKey, hotKeyUnavailable
     case webAppearance, localData, recentVisits, clearRecent

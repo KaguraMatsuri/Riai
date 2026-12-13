@@ -107,19 +107,35 @@ struct Workspace: View {
     private var session: BrowserSession { model.active }
     @Environment(\.colorScheme) private var colorScheme
 
+    private var servicePicker: some View {
+        ServiceSwitcher(model: model)
+            .fixedSize()
+            .contextMenu {
+                Button(session.language.text(.signIn)) { session.restartSignIn() }
+                Button(session.language.text(.openInBrowser)) {
+                    NSWorkspace.shared.open(session.shareableURL ?? session.service.home)
+                }
+            }
+    }
+
     var body: some View {
         let language = session.language
         PaneGrid(model: model)
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                ServiceSwitcher(model: model)
-                    .fixedSize()
-                    .contextMenu {
-                        Button(language.text(.signIn)) { session.restartSignIn() }
-                        Button(language.text(.openInBrowser)) {
-                            NSWorkspace.shared.open(session.shareableURL ?? session.service.home)
-                        }
-                    }
+            // A fixed toolbar spacer can collapse in narrow windows. Give the
+            // picker its own material and keep the gap inside its item.
+            if #available(macOS 26, *) {
+                ToolbarItem(placement: .navigation) {
+                    servicePicker.frame(height: 36)
+                        .glassEffect(.regular, in: Capsule())
+                        .padding(.trailing, 10)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    servicePicker.background(.regularMaterial, in: Capsule())
+                        .padding(.trailing, 10)
+                }
             }
             if model.visible.count == 1 {
                 ToolbarItem(placement: .navigation) {

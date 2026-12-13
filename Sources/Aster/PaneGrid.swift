@@ -112,10 +112,13 @@ struct PaneGrid: View {
                     let multi = visible.count > 1
                     let dragging = moving?.service == service
                     VStack(spacing: 0) {
-                        if multi {
-                            PaneHeader(model: model, session: pane, selected: selected,
-                                       gesture: titleGesture(service, visible: visible, frames: frames))
-                        }
+                        PaneHeader(model: model, session: pane, selected: selected,
+                                   gesture: titleGesture(service, visible: visible, frames: frames))
+                            .frame(height: multi ? 36 : 0, alignment: .top)
+                            .clipped()
+                            .opacity(multi ? 1 : 0)
+                            .allowsHitTesting(multi)
+                            .accessibilityHidden(!multi)
                         PageContent(model: model, session: pane, single: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -137,8 +140,8 @@ struct PaneGrid: View {
                     }
                     .position(x: frame.midX, y: frame.midY)
                     .offset(dragging ? moving?.offset ?? .zero : .zero)
-                    .zIndex(dragging ? 1 : 0)
-                    .transition(.identity)
+                    .zIndex(dragging ? 2 : selected ? 1 : 0)
+                    .transition(.opacity)
                 }
                 if let column = frames.column { divider(column, column: true, size: proxy.size) }
                 if let row = frames.row { divider(row, column: false, size: proxy.size) }
@@ -146,7 +149,8 @@ struct PaneGrid: View {
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .coordinateSpace(name: "panes")
             .clipped()
-            .animation(reduceMotion || visible.count == 1 ? nil : .easeOut(duration: 0.18), value: visible)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.27), value: model.expanded)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.order)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.stacked)
         }
         .background(.bar)
@@ -210,15 +214,17 @@ private struct PaneHeader<TitleGesture: Gesture>: View {
         HStack(spacing: 0) {
             Button {
                 model.activate(service)
-                session.focus()
                 session.toggleSidebar()
+                session.focus()
             } label: {
                 Image(systemName: "sidebar.left")
-                    .frame(width: 30, height: 26)
+                    .frame(width: 32, height: 26)
+                    .modifier(PaneGlass())
+                    .frame(width: 48, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .modifier(PaneGlass())
+            .padding(.leading, 2)
             .disabled(!session.canToggleSidebar)
             .accessibilityLabel(service.rawValue + " · " + language.text(.toggleSidebar))
             .help(language.text(.toggleSidebar))
@@ -231,7 +237,7 @@ private struct PaneHeader<TitleGesture: Gesture>: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 9)
+            .padding(.trailing, 9)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(gesture)
@@ -254,7 +260,7 @@ private struct PaneHeader<TitleGesture: Gesture>: View {
             .modifier(PaneGlass())
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 10)
+        .padding(.trailing, 10)
         .frame(height: 36)
         .background(selected ? Color.accentColor.opacity(0.08) : Color.clear)
         .contextMenu {

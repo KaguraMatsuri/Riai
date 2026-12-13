@@ -26,7 +26,7 @@ enum WebAppearance {
 
     static func install(for service: AIService, enabled: Bool, accent: String) -> String {
         let sidebar = sidebarStyle(for: service)
-        let stylesheet = palette + sidebar + popups + (service == .grok ? menuItems : "")
+        let stylesheet = palette + sidebar + popups + menuItems + (service == .grok ? "" : controlMaterials(for: service))
         return #"""
         (() => {
             if (!(\#(pageCheck(service)))) return;
@@ -65,6 +65,7 @@ enum WebAppearance {
         document.getElementById('riai-sidebar-controls')?.remove();
         clearTimeout(globalThis.riaiMotionTimer);
         document.documentElement?.removeAttribute('data-riai-toggling');
+        globalThis.riaiCancelPendingSidebar?.();
         globalThis.riaiCloseDrawer?.(true);
         globalThis.riaiRestoreRail?.(true);
         document.getElementById('riai-fold-style')?.remove();
@@ -94,10 +95,13 @@ enum WebAppearance {
 
     // Keep the website's native handlers and responsive variants in the DOM.
     // The native toolbar owns this control even if glass styling is turned off.
-    private static func controlStyle(for service: AIService) -> String {
-        let labels = [
+    private static func namedControls(for service: AIService) -> String {
+        var labels = [
             "Open sidebar", "Close sidebar", "Toggle sidebar", "Expand sidebar", "Collapse sidebar",
             "Show sidebar", "Hide sidebar", "Open side navigation", "Close side navigation",
+            "展开边栏", "收起边栏", "隐藏边栏", "显示边栏", "折叠边栏", "收合側邊欄", "展开侧栏", "收起侧栏",
+            "收合側邊列", "展開側邊列", "關閉邊欄", "開啟邊欄", "收合側欄", "切換側邊列", "展開側邊欄",
+            "折叠侧边栏", "显示侧边栏", "隐藏侧边栏", "Open the sidebar", "Close the sidebar",
             "打开边栏", "关闭边栏", "切换边栏", "打开侧边栏", "关闭侧边栏", "切换侧边栏",
             "展开侧边栏", "收起侧边栏", "打开侧栏", "关闭侧栏", "切换侧栏",
             "開啟側邊欄", "關閉側邊欄", "切換側邊欄", "開啟側欄", "關閉側欄", "切換側欄",
@@ -106,12 +110,19 @@ enum WebAppearance {
             "Abrir barra lateral", "Cerrar barra lateral", "Alternar barra lateral",
             "Öppna sidofältet", "Stäng sidofältet", "Άνοιγμα πλαϊνής γραμμής", "Κλείσιμο πλαϊνής γραμμής"
         ]
+        if service == .gemini {
+            labels += ["Main menu", "主菜单", "主選單", "メインメニュー", "Hauptmenü", "Menú principal", "Huvudmeny", "Κύριο μενού"]
+        }
         let named = labels.map { #"[aria-label="\#($0)" i], [title="\#($0)" i]"# }.joined(separator: ",")
+        // A full-window, iconless dismissal target must continue receiving clicks.
+        return #":is(button,[role="button"]):is(\#(named)):not([tabindex="-1"]:not(:has(svg,mat-icon)))"#
+    }
+
+    private static func controlStyle(for service: AIService) -> String {
         let wrapper = service == .grok
             ? #", [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child)"# : ""
         return #"""
-        :root :is(\#(controlSelector(for: service))):not([role="presentation"], [aria-hidden="true"]),
-        :root :is(button,[role="button"]):is(\#(named)):not([aria-hidden="true"])\#(wrapper) {
+        :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"])\#(wrapper) {
             display: none !important;
         }
         """#
@@ -126,7 +137,15 @@ enum WebAppearance {
         --riai-control: light-dark(rgb(255 255 255 / 56%), rgb(255 255 255 / 10%));
         --riai-rim: inset 0 1px 1px light-dark(#fffe, #fff3),
             inset 0 0 0 0.5px light-dark(#fff9, #fff2), 0 0 0 0.5px #0001, 0 2px 5px #0000000a;
-        --riai-blur: saturate(145%) blur(14px);
+        --riai-blur: saturate(160%) blur(16px);
+        --riai-sidebar-fill:
+            linear-gradient(136deg, light-dark(#ffffffc9, #ffffff17), transparent 27%, transparent 77%, #ffffff0b),
+            linear-gradient(168deg, color-mix(in srgb, var(--riai-accent) 12%, transparent),
+                transparent 43%, transparent 66%, color-mix(in srgb, var(--riai-accent) 7%, transparent)),
+            light-dark(rgb(230 232 239 / 80%), rgb(40 40 46 / 84%));
+        --riai-sidebar-shadow: inset 0 1px 1px light-dark(#fff, #ffffff42),
+            inset 0 0 0 1px light-dark(#ffffff9e, #ffffff17),
+            0 0 0 .5px light-dark(#0002, #0006), 0 4px 16px light-dark(#11152116, #0004);
         --riai-popup-fill: linear-gradient(135deg, light-dark(#ffffff80, #ffffff0d), transparent 45%),
             light-dark(rgb(245 245 248 / 88%), rgb(39 39 44 / 90%));
         --riai-popup-shadow: inset 0 1px 1px light-dark(#fff, #fff3),
@@ -136,6 +155,9 @@ enum WebAppearance {
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
         :root {
             --riai-blur: none;
+            --riai-control: light-dark(#fff, #3c3c40);
+            --riai-sidebar-fill: light-dark(#f4f4f7, #242427);
+            --riai-sidebar-shadow: inset 0 0 0 1px var(--riai-secondary);
             --riai-popup-fill: light-dark(#fafafa, #29292c);
             --riai-popup-shadow: 0 0 0 1px var(--riai-secondary), 0 6px 18px #0002;
         }
@@ -283,7 +305,7 @@ enum WebAppearance {
         switch service {
         case .grok: "aside#app-sidebar"
         case .chatGPT:
-            #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, [data-testid="sidebar"], [data-testid="history-sidebar"], aside:has(nav a[href^="/c/"])"#
+            #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, [data-slot="sidebar"], [data-testid="sidebar"], [data-testid="history-sidebar"], aside:has(nav a[href^="/c/"]), [role="dialog"]:has(nav [data-octane-navigation-item="new_chat"]), [role="dialog"]:has(nav a[href^="/c/"])"#
         case .gemini:
             "bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id=side-navigation], [data-test-id=side-nav]"
         case .claude:
@@ -301,24 +323,31 @@ enum WebAppearance {
         :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
         /* A sidebar often contains another matching nav. Paint one shell.
            Leave composite rows, menu triggers and selection to the site. */
-        \#(shell) {
-            background: linear-gradient(135deg, light-dark(#ffffff8c, #ffffff10), transparent 28%),
-                linear-gradient(165deg, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent 48%),
-                light-dark(rgb(235 236 241 / 94%), rgb(40 40 46 / 96%)) !important;
-            border-radius: 0 18px 18px 0 !important;
-            box-shadow: var(--riai-rim) !important;
+        :root \#(shell) {
+            background: var(--riai-sidebar-fill) !important;
+            border-color: transparent !important;
+            border-radius: 22px !important;
+            box-shadow: var(--riai-sidebar-shadow) !important;
             scrollbar-width: thin;
         }
-        :is(\#(selector)) :is(nav, .mat-drawer-inner-container, [role="navigation"]) {
+        :is(\#(selector)) :is(nav, .mat-drawer-inner-container, [role="navigation"], side-navigation-content) {
             background-color: transparent !important;
             scrollbar-width: thin;
         }
-        /* Compact drawers cover text. Keep the tint, block the glyphs behind it. */
+        /* The desktop panel sits next to the page. Only a floating drawer
+           needs backdrop sampling. Keep text behind it out of the foreground. */
         @media (max-width: 767px) {
-            \#(shell) { background-color: light-dark(#ebecf1, #28282e) !important; }
-        }
-        @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-            \#(shell) { background: light-dark(#f4f4f7, #242427) !important; }
+            :root \#(shell) {
+                background-color: light-dark(#ebecf1, #28282e) !important;
+                box-shadow: var(--riai-popup-shadow) !important;
+            }
+            @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+                :root \#(shell):is([data-riai-drawer], [role="dialog"], .mat-drawer-over, [aria-modal="true"]) {
+                    background-color: light-dark(#ebecf1e0, #28282ee8) !important;
+                    -webkit-backdrop-filter: var(--riai-blur) !important;
+                    backdrop-filter: var(--riai-blur) !important;
+                }
+            }
         }
         @media (prefers-reduced-motion: no-preference) {
             /* Zero specificity preserves site transitions and drag overrides. */
@@ -330,13 +359,101 @@ enum WebAppearance {
         """#
     }
 
+    // Paint chrome and action buttons only. Conversation links, inline
+    // controls, search results and menu rows own their own selection states.
+    private static func controlMaterials(for service: AIService) -> String {
+        let actions: String
+        var underlay = ""
+        switch service {
+        case .grok: return ""
+        case .chatGPT:
+            // Desktop shortcuts can be siblings of the history, not its children.
+            // The top and bottom scrims in both layouts cover the sidebar tint.
+            underlay = #"""
+            :root div:has(> #ds-sidebar):has(> nav[data-slot="sidebar-rail"]),
+            :root #ds-sidebar > div > span[aria-hidden="true"],
+            :root #ds-sidebar > div > div > span[aria-hidden="true"],
+            :root #ds-sidebar section:has([data-mobile-auth-entry-point="sidebar_bottom_unit"]),
+            :root #stage-slideover-sidebar :is(.bg-token-sidebar-surface-primary, .bg-token-bg-elevated-secondary),
+            :root :is(#stage-slideover-sidebar, #ds-sidebar) > :is(div,nav):only-child {
+                background: transparent !important;
+                border-color: transparent !important;
+            }
+            """#
+            actions = #"""
+            :is(nav[data-slot="sidebar-rail"], #ds-sidebar, #stage-slideover-sidebar, [data-testid="sidebar"],
+                [data-testid="history-sidebar"], [data-slot="sidebar"], [role="dialog"] nav)
+                :is([data-octane-navigation-item="new_chat"], [data-octane-navigation-item="search_chats"],
+                     [data-mobile-auth-entry-point="sidebar_bottom_unit"], a[href="/"], a[href="/settings"],
+                     button[aria-label="Search chats" i], button[aria-label="搜索聊天"]):not([data-header-wordmark]),
+            :is([data-testid="create-new-chat-button"],[data-testid="sidebar-search-button"],
+                [data-testid="profile-button"],[data-testid="model-switcher-dropdown-button"],
+                [data-testid="composer-plus-btn"],[data-testid="share-chat-button"]),
+            :is(header,form:has(#prompt-textarea),form:has(#mobile-composer-prompt))
+                button:is([aria-haspopup="menu"],[aria-label="添加文件等"],[aria-label="Add files and more" i])
+            """#
+        case .gemini:
+            actions = #"""
+            :is(bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id="side-nav"])
+                :is(a[href="/app"], [data-test-id="new-chat-button"], [data-test-id="search-button"],
+                     [data-test-id="mobile-open-settings"] button, [data-test-id="desktop-open-settings"] button,
+                     sidenav-mavatar-footer button),
+            :is(input-area-v2, input-area, bard-mode-switcher, model-selector, toolbox-drawer)
+                button[aria-haspopup="menu"],
+            button:is([data-test-id="mode-switcher-button"], [data-test-id="bard-mode-menu-button"], [data-test-id="tools-menu-button"],
+                [data-test-id="upload-file-button"], [data-test-id="share-button"])
+            """#
+        case .claude:
+            actions = #"""
+            :is(aside,nav,[data-testid="menu-sidebar"],[data-testid="sidebar"])
+                :is(a[href="/new"], a[href="/search"], button[data-testid="new-chat"],
+                     button[data-testid="user-menu-button"],button[data-testid="search-button"]),
+            :is([data-testid="model-selector-dropdown"], [data-testid="chat-actions-dropdown"],
+                [data-testid="add-content-button"], [data-testid="share-button"]),
+            :is(header,form:has([contenteditable="true"])) button[aria-haspopup="menu"]
+            """#
+        }
+        return underlay + #"""
+
+        :root :is(
+            \#(actions),
+            :is(dialog,[role="dialog"],[role="alertdialog"],.mat-mdc-dialog-surface)
+                :is(footer, [data-slot="dialog-footer"], [mat-dialog-actions], .mat-mdc-dialog-actions) button,
+            :is(dialog,[role="dialog"],[role="alertdialog"]) button:is([data-slot="dialog-close"],
+                [aria-label="Close" i],[aria-label="关闭"],[aria-label="關閉"],[aria-label="閉じる"]),
+            [role="dialog"] button[data-w-component="button"]
+        ):not(:disabled,[aria-disabled="true"],[role^="menuitem"],[role="option"],
+              [type="submit"],[data-variant="destructive"],[data-variant="primary"],[data-variant="danger"],
+              [role="menu"] *,[role="listbox"] *,[role="menuitem"] *,[aria-pressed="true"]) {
+            color: var(--riai-ink) !important;
+            border-radius: 999px !important;
+            border-color: transparent !important;
+            background: linear-gradient(170deg, light-dark(#ffffff78,#ffffff12), transparent 66%),
+                var(--riai-control) !important;
+            box-shadow: var(--riai-rim) !important;
+            &:is(:hover,:focus-visible,[aria-expanded="true"]) {
+                background-color: color-mix(in srgb, var(--riai-accent) 15%, var(--riai-control)) !important;
+            }
+            &:active {
+                background-color: color-mix(in srgb, var(--riai-accent) 26%, var(--riai-control)) !important;
+            }
+            @media (prefers-reduced-motion: no-preference) {
+                transition: background-color 115ms ease-out, box-shadow 115ms ease-out;
+            }
+        }
+        """#
+    }
+
     // Angular CDK can use an HTML popover as a viewport-sized positioning
     // box. Only its menu gets glass, including during the opening transition.
     private static let surface = #"""
     :is(
         dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"],
         [role="menu"], [role="tooltip"], [popover], [data-sonner-toast],
-        [data-slot="popover-content"], [data-slot="hover-card-content"],
+        [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="dropdown-menu-content"],
+        [data-slot="select-content"], [data-slot="context-menu-content"], [data-slot="dialog-content"],
+        .mat-mdc-menu-panel, .mat-mdc-select-panel, .mat-mdc-dialog-surface, .mat-mdc-tooltip-surface,
+        [data-radix-menu-content], [data-radix-select-content], [data-testid="model-switcher-dropdown"],
         [data-base-ui-portal] [data-base-ui-focusable][data-side],
         [data-radix-popper-content-wrapper] > [data-side],
         [data-base-ui-portal] [role="listbox"],
@@ -344,7 +461,10 @@ enum WebAppearance {
     ):not([role="presentation"], [data-grok-overlay], [data-dialog-overlay],
            [data-base-ui-focus-guard], [data-base-ui-portal],
            .cdk-overlay-container, .cdk-overlay-connected-position-bounding-box, .cdk-global-overlay-wrapper,
-           .cdk-overlay-backdrop, .cdk-overlay-popover, .cdk-overlay-pane:not([role]),
+           .cdk-overlay-backdrop, .cdk-overlay-popover, .cdk-overlay-pane,
+           :is([role="dialog"],[role="alertdialog"],[role="tooltip"]):has(.mat-mdc-dialog-surface, .mat-mdc-tooltip-surface),
+           [role="dialog"]:has(nav a[href^="/c/"],nav [data-octane-navigation-item="new_chat"],#ds-sidebar),
+           :is(dialog,[role="dialog"]):has(> [data-slot="dialog-content"]),
            .cdk-visually-hidden, .cdk-visually-hidden [role="tooltip"],
            [popover]:not(dialog,[role="dialog"],[role="alertdialog"]):has(
                .cdk-overlay-pane, [role="menu"], [role="dialog"], [role="alertdialog"],
@@ -368,7 +488,7 @@ enum WebAppearance {
         box-shadow: var(--riai-popup-shadow) !important;
     }
     :is(dialog, [role="dialog"], [role="alertdialog"]) { --riai-popup-radius: 24px; }
-    [role="tooltip"] {
+    [role="tooltip"], .mat-mdc-tooltip-surface {
         --riai-popup-radius: 10px;
         color: var(--riai-ink) !important;
     }
@@ -398,10 +518,10 @@ enum WebAppearance {
     """#
 
     private static let menuItems = #"""
-    [role="menu"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"] {
         border-radius: 10px !important;
     }
-    [role="menu"] [role^="menuitem"]:is(:hover, [data-highlighted]):not([aria-disabled="true"], :disabled) {
+    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"]:is(:hover, :focus-visible, [data-highlighted]):not([aria-disabled="true"], :disabled, :has([aria-selected="true"],[aria-checked="true"])) {
         background-color: color-mix(in srgb, var(--riai-accent) 15%, transparent) !important;
     }
     """#
@@ -442,7 +562,23 @@ enum WebAppearance {
         case .grok:
             return #"[data-leading-chrome] \#(sidebarToggle), button[aria-controls="app-sidebar"], button[aria-expanded]:has(use[href$="-layout-sidebar-left"])"#
         case .chatGPT:
-            return #"[aria-controls~="ds-sidebar"], [aria-controls~="stage-slideover-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="open-sidebar-button"], [data-testid="close-sidebar-button"]"#
+            // The compact drawer may be portalled outside #ds-sidebar. Match
+            // its minimize glyph or the icon paired with Search, not the backdrop.
+            return #"""
+            [aria-controls~="ds-sidebar"], [aria-controls~="stage-slideover-sidebar"],
+            [data-testid="sidebar-toggle-button"], [data-testid="open-sidebar-button"], [data-testid="close-sidebar-button"],
+            [data-testid="sidebar-close-button"], [data-testid="sidebar-open-button"], [data-testid="sidebar-toggle"],
+            button[data-testid="sidebar-button"], button[data-testid="sidebar-mobile-close-button"],
+            button[data-sidebar-toggle], button[data-sidebar="trigger"], button[data-slot="sidebar-trigger"],
+            :is(aside,nav,header,[role="dialog"],#stage-slideover-sidebar,[data-slot="sidebar"]) button:has(
+                use[href$="#ds-minimize"],use[href$="#ds-sidebar"],use[href$="#sidebar-close"],
+                svg[data-icon="panel-left"],svg.lucide-panel-left-close),
+            :is(aside,#ds-sidebar,#stage-slideover-sidebar,[data-slot="sidebar"],[data-testid="sidebar"],
+                [role="dialog"]:has(nav)) :is([data-octane-navigation-item="search_chats"],
+                [data-testid="sidebar-search-button"],button[aria-label="搜索聊天"],button[aria-label="Search chats" i])
+                + button:last-child:not([aria-haspopup],[data-testid]):is(:not([aria-label]),
+                    [aria-label="Close" i],[aria-label="关闭"],[aria-label="關閉"],[aria-label="閉じる"]):has(svg)
+            """#.replacingOccurrences(of: "\n", with: " ")
         case .gemini:
             return #"[data-test-id="side-nav-menu-button"], [data-test-id="side-nav-toggle-button"], [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-close-button"], [data-test-id="main-menu-button"]"#
         case .claude:
@@ -452,12 +588,12 @@ enum WebAppearance {
 
     static func toggle(for service: AIService) -> String {
         if service == .grok { return grokToggle }
-        let controls = controlSelector(for: service)
+        let controls = controlSelector(for: service) + ", " + namedControls(for: service)
         return #"""
         if (!(\#(pageCheck(service)))) return false;
         \#(sidebarClick)
         const panel = ':is(\#(sidebarSelector(for: service)))';
-        const request = globalThis.riaiSidebarRequest = Symbol();
+        globalThis.riaiCancelPendingSidebar?.();
         if (globalThis.riaiCloseDrawer) {
             globalThis.riaiCloseDrawer(false, true);
             return true;
@@ -466,7 +602,7 @@ enum WebAppearance {
         const buttons = 'button, [role="button"]';
         const visible = el => {
             if (!el || el.matches(':disabled,[aria-disabled=true]') ||
-                el.closest('[inert],[hidden],[aria-hidden=true]')) return false;
+                el.closest('[inert],[hidden]') || el.parentElement?.closest('[aria-hidden=true]')) return false;
             const box = el.getBoundingClientRect();
             return box.width > 0 && box.height > 0 && box.left < innerWidth && box.right > 0 &&
                 box.top < innerHeight && box.bottom > 0 && getComputedStyle(el).visibility === 'visible';
@@ -480,22 +616,24 @@ enum WebAppearance {
             /^(?:abrir|cerrar|alternar) (?:la )?barra lateral$/i, /^(?:öppna|stäng|visa|dölj) sidofält(?:et)?$/i,
             /^(?:άνοιγμα|κλείσιμο) πλαϊνής (?:στήλης|γραμμής)$/i
         ];
+        const inDrawer = button => button.closest(panel) || button.closest('aside,[role=dialog],dialog');
         const findControl = () => measureControls(() => {
             let opener;
             for (const el of document.querySelectorAll('\#(controls)')) {
                 const button = el.matches(buttons) ? el : el.querySelector(buttons);
                 if (!visible(button)) continue;
-                if (button.closest(panel)) return button;
+                if (inDrawer(button)) return button;
                 opener ??= button;
             }
+            if (opener) return opener;
             const fallback = 'button[aria-controls], button[aria-label], [role="button"][aria-label], button[title]';
-            for (const button of document.querySelectorAll(opener ? panel + ' :is(' + fallback + ')' : fallback)) {
+            for (const button of document.querySelectorAll(fallback)) {
                 const id = button.getAttribute('aria-controls');
                 const label = (button.getAttribute('aria-label') || button.title || '').trim();
                 if (!(id && document.getElementById(id)?.matches(panel)) &&
                     !sidebarLabels.some(pattern => pattern.test(label))) continue;
-                if (!visible(button)) continue;
-                if (button.closest(panel)) return button;
+                if (!visible(button) || (button.tabIndex === -1 && !button.querySelector('svg,mat-icon'))) continue;
+                if (inDrawer(button)) return button;
                 opener ??= button;
             }
             return opener;
@@ -506,12 +644,31 @@ enum WebAppearance {
         let button = findControl();
         \#(service == .chatGPT ? compactChatSidebar : "")
         if (!button && (innerWidth < 768 || !document.querySelector(panel))) {
-            for (const delay of [120, 360, 900]) {
-                await new Promise(resolve => setTimeout(resolve, delay));
-                if (globalThis.riaiSidebarRequest !== request || page !== location.href) return false;
-                button = findControl();
-                if (button) break;
-            }
+            // Hydration sometimes replaces or enables the button after the
+            // page commits. Listen only during this request and coalesce bursts.
+            button = await new Promise(resolve => {
+                let pending, timeout;
+                const finish = value => {
+                    clearTimeout(pending);
+                    clearTimeout(timeout);
+                    changes.disconnect();
+                    delete globalThis.riaiCancelPendingSidebar;
+                    resolve(value);
+                };
+                const check = () => {
+                    pending = null;
+                    if (location.href !== page) return finish(null);
+                    const ready = findControl();
+                    if (ready) finish(ready);
+                };
+                const changes = new MutationObserver(() => { pending ??= setTimeout(check, 16); });
+                changes.observe(document.documentElement, {subtree:true, childList:true, attributes:true,
+                    attributeFilter:['disabled','aria-disabled','aria-hidden','hidden','inert','aria-label','aria-controls']});
+                globalThis.riaiCancelPendingSidebar = () => finish(null);
+                pending = setTimeout(check, 40);
+                timeout = setTimeout(() => finish(location.href === page ? findControl() : null), 1200);
+            });
+            if (!button || page !== location.href || !button.isConnected) return false;
         }
         if (button) {
             clickSidebar(button);

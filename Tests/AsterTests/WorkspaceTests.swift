@@ -469,10 +469,50 @@ extension WorkspaceTests {
             let button = try #require(host.hitTest(parent.convert(point, from: nil)) as? NSButton)
             #expect(button.title == service.rawValue)
             try mouse(.leftMouseDown, at: point, in: window)
-            #expect(model.visible == [service])
+            if index < centers.count { #expect(model.visible.count == 4) }
             try mouse(.leftMouseUp, at: point, in: window)
             try await Task.sleep(for: .milliseconds(45))
             #expect(model.visible == [service])
+        }
+    }
+
+    @Test func dragPreviewsThenCommitsExactlyOneService() async throws {
+        _ = NSApplication.shared
+        let strip = ServiceSwitcher.Strip()
+        strip.frame.size = strip.intrinsicContentSize
+        let window = NSPanel(contentRect: strip.bounds, styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.contentView = strip
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.orderFront(nil)
+        let buttons = strip.subviews.compactMap { $0 as? NSButton }
+        let lens = try #require(strip.subviews.dropFirst().first)
+        let points = buttons.map { $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }
+        var changes: [AIService] = []
+        strip.onSelect = { changes.append($0) }
+        for reduced in [false, true] {
+            strip.update(selected: .grok, enabled: true, reduceMotion: reduced, reduceTransparency: reduced)
+            changes.removeAll()
+            try mouse(.leftMouseDown, at: points[0], in: window)
+            #expect(lens.alphaValue == 1 && lens.frame.height > buttons[0].frame.height)
+            for index in [1, 3, 2] {
+                try mouse(.leftMouseDragged, at: points[index], in: window)
+                #expect(abs(lens.frame.midX - buttons[index].frame.midX) < 1)
+                #expect(changes.isEmpty)
+            }
+            try mouse(.leftMouseUp, at: points[2], in: window)
+            #expect(changes == [.gemini])
+            #expect(lens.alphaValue == 0)
+            try mouse(.leftMouseDown, at: points[1], in: window)
+            try mouse(.leftMouseUp, at: CGPoint(x: points[1].x, y: -70), in: window)
+            #expect(changes == [.gemini])
+            try mouse(.leftMouseDown, at: points[1], in: window)
+            strip.update(selected: .gemini, enabled: false, reduceMotion: reduced, reduceTransparency: reduced)
+            try mouse(.leftMouseUp, at: points[0], in: window)
+            #expect(changes == [.gemini] && lens.alphaValue == 0)
         }
     }
 
@@ -524,6 +564,16 @@ extension WorkspaceTests {
         try mouse(.leftMouseUp, at: toggle, in: window)
         try await wait { pane.title == "Opened" }
         #expect(model.selected == .gemini)
+        // Hit the padding on both sides of the glyph, including on an inactive pane.
+        for (offset, target) in [(6.0,"Left"),(45.0,"Right")] {
+            model.activate(.claude)
+            _ = try await web.evaluateJavaScript("document.querySelector('button').onclick=()=>document.title='\(target)';void 0")
+            let edge = NSPoint(x: web.convert(web.bounds, to: nil).minX + offset, y: toggle.y)
+            try mouse(.leftMouseDown, at: edge, in: window)
+            try mouse(.leftMouseUp, at: edge, in: window)
+            try await wait { web.title == target }
+            #expect(model.selected == .gemini)
+        }
         let start = try title(.chatGPT)
         let end = try title(.gemini)
         try mouse(.leftMouseDown, at: start, in: window)
@@ -538,6 +588,22 @@ extension WorkspaceTests {
         #expect(model.order == [.grok, .gemini, .chatGPT, .claude])
         #expect(WorkspaceModel(defaults: defaults, temporary: true).order == model.order)
         #expect(model.order.allSatisfy { model.session($0).view?.window === window })
+        let normal = web.frame.size
+        for expand in [true, false] {
+            model.toggleExpand(.gemini)
+            let target = expand ? host.bounds.size : normal
+            var widths = Set<CGFloat>()
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                widths.insert(web.frame.width)
+                return web.frame.size == target
+            }
+            print("Pane expand", expand, "widths sampled", widths.count)
+            #expect(pane.view === web && web.window === window)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                #expect(widths.contains { $0 > normal.width && $0 < host.bounds.width })
+            }
+        }
     }
 }
 
@@ -932,5 +998,80 @@ extension WorkspaceTests {
         #expect(widths as? [Int] == [1240, 1240, 1240])
         pane.toggleSidebar()
         try await sampleSlide(web, edge: x, from: 0, to: 260)
+    }
+}
+
+extension WorkspaceTests {
+    @Test func compactChatDrawerUsesItsOwnCloseButton() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent(), defaults: defaults)
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 530, height: 470)
+        web.loadHTMLString("""
+            <title>Drawer</title>
+            <button aria-controls="ds-sidebar" onclick="document.title='Wrong'">Open</button>
+            <button id="backdrop" tabindex="-1" aria-label="关闭边栏"></button>
+            <div role="dialog">
+              <button id="search" aria-label="搜索聊天" onclick="document.title='Search'">Search</button>
+              <button id="close" aria-label="关闭" onclick="document.title='Closed'"><svg></svg></button>
+            </div>
+            <script>document.querySelector('[role=dialog]').insertAdjacentHTML('afterbegin',
+              '<nav><a href="/c/1234">Chat</a></nav>')</script>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Drawer" }
+        for enabled in [true, false] {
+            pane.usesGlassStyle = enabled
+            let correct = try await web.evaluateJavaScript("""
+                document.querySelector('#close').offsetWidth === 0 &&
+                document.querySelector('#search').offsetWidth > 0 &&
+                document.querySelector('#backdrop').offsetWidth > 0
+                """)
+            #expect(correct as? Bool == true)
+            _ = try await web.evaluateJavaScript("document.getElementById('search').click()")
+            try await wait { web.title == "Search" }
+            pane.toggleSidebar()
+            try await wait { web.title == "Closed" }
+        }
+    }
+
+    @Test func webGlassReachesActualControlsAndOnlyTheInnerDialog() async throws {
+        _ = NSApplication.shared
+        let actions: [(AIService, String)] = [
+            (.chatGPT, "<nav data-slot=sidebar-rail><a id=action data-octane-navigation-item=new_chat>New</a></nav>"),
+            (.gemini, "<button id=action data-test-id=bard-mode-menu-button>Mode</button>"),
+            (.claude, "<nav data-testid=menu-sidebar><a id=action href=/new>New</a></nav>")
+        ]
+        for (service, markup) in actions {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: service, enabled: true, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1140, height: 740), configuration: config)
+            web.loadHTMLString("""
+                <title>Materials</title>
+                <style>button{box-shadow:none}</style>
+                \(markup)
+                <div role=dialog id=wrapper><div class=mat-mdc-dialog-surface id=panel>
+                  <footer><button id=cancel>Cancel</button><button id=danger data-variant=destructive>Delete</button></footer>
+                </div></div>
+                <div data-slot=dropdown-menu-content id=popup></div>
+                <main><button id=inline>Example</button></main>
+                """, baseURL: service.home)
+            try await wait { !web.isLoading && web.title == "Materials" }
+            let ok = try await web.evaluateJavaScript("""
+                (() => {
+                    const shadow = id => getComputedStyle(document.getElementById(id)).boxShadow !== 'none';
+                    return ['action','panel','popup','cancel'].every(shadow) &&
+                        !['inline','wrapper','danger'].some(shadow);
+                })()
+                """)
+            #expect(ok as? Bool == true, "Incorrect glass on \(service.rawValue)")
+        }
     }
 }

@@ -100,5 +100,7 @@ enum AppText: String, CaseIterable {
     case webAppearance, localData, recentVisits, clearRecent
     case resetWorkspace, resetSettings, dragPane
     case resetSiteData, confirmReset, cancel, clear, resetDetail
-    case signIn, continueSignIn, pageProcessExited, ok, untitledChat, untitledProject
+    case signIn, signInFailed, continueSignIn, pageProcessExited, ok, untitledChat, untitledProject
+    case softwareUpdate, autoUpdates, checkUpdates, checkingUpdates, downloadingUpdate, verifyingUpdate
+    case updateReady, updatingApp, currentVersion, updateFailed, tryAgain, installRestart, later, openInstaller
 }

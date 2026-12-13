@@ -30,12 +30,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private(set) var clearing = false
     private enum PageFailure {
         case navigation(String)
+        case signIn
         case processExited
     }
     private var pageFailure: PageFailure?
     var failure: String? {
         switch pageFailure {
         case .navigation(let detail): return detail
+        case .signIn: return language.text(.signInFailed)
         case .processExited: return language.text(.pageProcessExited)
         case nil: return nil
         }
@@ -267,6 +269,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func retry() {
+        if case .signIn = pageFailure { restartSignIn(); return }
         if blockedLoginHost != nil { restartSignIn(); return }
         pageFailure = nil
         if let view, view.url != nil, view.reload() != nil { return }
@@ -383,24 +386,25 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     private func failed(_ webView: WKWebView, _ error: Error) {
         let nsError = error as NSError
+        let cancelled = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) ||
+            (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
         guard webView === view else {
-            if webView === popup?.contentView, nsError.code != NSURLErrorCancelled,
-               !(nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
-                blockedLoginHost = webView.url?.host() ?? service.host
+            if webView === popup?.contentView, !cancelled {
+                pageFailure = .signIn
                 closePopup()
             }
             return
         }
         finishInterval()
-        if (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) ||
-            (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+        if cancelled {
             if !webView.isLoading, lastCommitted != nil, webView.url == lastCommitted {
                 committed = true
                 readState()
             }
             return
         }
-        pageFailure = .navigation(error.localizedDescription)
+        // A failed login must restart at the provider, never replay an OAuth response.
+        pageFailure = signingIn[ObjectIdentifier(webView)] != nil ? .signIn : .navigation(error.localizedDescription)
         loading = false
     }
 
@@ -413,7 +417,13 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard webView === view else { closePopup(); return }
+        guard webView === view else {
+            if webView === popup?.contentView {
+                pageFailure = .signIn
+                closePopup()
+            }
+            return
+        }
         finishInterval()
         pageFailure = .processExited
         loading = false
@@ -440,14 +450,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             // An HTTP redirect can arrive before the first Google document commits.
             // Bind the chain to this view, never to a different pane or iframe.
             if regional {
-                let fromGoogle = source.protocol == "https" && source.host == "accounts.google.com"
+                let fromGoogle = source.protocol == "https" && ["accounts.google.com", "consent.google.com"].contains(source.host)
                     && [0, 443].contains(source.port)
                 guard action.sourceFrame.isMainFrame, signingIn[id] == .google || fromGoogle else {
                     return .cancel
                 }
             }
             if action.targetFrame?.isMainFrame == true {
-                signingIn[id] = regional || host == "accounts.google.com" ? .google : .provider
+                signingIn[id] = regional || host == "accounts.google.com" || host == "consent.google.com" ? .google : .provider
             }
             return .allow
         case .external:

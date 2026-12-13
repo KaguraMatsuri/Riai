@@ -122,10 +122,10 @@ extension WorkspaceTests {
         session.start(at: nil)
         defer { session.shutDown() }
         let view = try #require(session.view)
-        for suffix in ["com", "co.jp", "com.sg"] {
-            let url = try #require(URL(string: "https://accounts.google.\(suffix)/ServiceLogin"))
-            view.loadHTMLString("<title>\(suffix)</title>", baseURL: url)
-            try await wait { !view.isLoading && view.title == suffix }
+        for host in ["accounts.google.com", "accounts.google.co.jp", "consent.google.co.jp", "accounts.google.com.sg"] {
+            let url = try #require(URL(string: "https://\(host)/ServiceLogin"))
+            view.loadHTMLString("<title>\(host)</title>", baseURL: url)
+            try await wait { !view.isLoading && view.title == host }
             #expect(session.blockedLoginHost == nil && session.shareableURL == nil)
             #expect((try await view.evaluateJavaScript("!!document.getElementById('riai-glass-style')")) as? Bool == false)
         }

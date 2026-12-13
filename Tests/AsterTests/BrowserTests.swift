@@ -292,6 +292,47 @@ struct BrowserTests {
         #expect(session.view === view)
     }
 
+    @Test func xAuthorizationReturnsToGrokInTheSameView() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = BrowserSession(dataStore: .nonPersistent(), defaults: defaults)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        for (index, route) in ["grok.com/sign-in", "grok.com/consent-bridge",
+                               "accounts.x.ai/sign-in", "x.com/i/oauth2/authorize",
+                               "auth.x.ai/oauth/callback?code=fixture&state=test", "auth.grok.com/",
+                               "grok.com/auth/callback"].enumerated() {
+            let url = try #require(URL(string: "https://\(route)"))
+            view.loadHTMLString("<title>Hop \(index)</title>", baseURL: url)
+            try await waitFor("login at \(route)") {
+                session.blockedLoginHost != nil || (!view.isLoading && view.title == "Hop \(index)")
+            }
+            try #require(session.blockedLoginHost == nil)
+            #expect(view.url == url)
+            #expect(session.current == nil && session.shareableURL == nil && !session.canToggleSidebar)
+            #expect(session.library.recent.isEmpty)
+            #expect(try await view.evaluateJavaScript("!!document.getElementById('riai-glass-style')") as? Bool == false)
+        }
+        view.loadHTMLString("<title>Signed in</title>", baseURL: Site.home)
+        try await waitFor("Grok home") { session.canToggleSidebar && session.title == "Signed in" }
+        #expect(session.view === view && session.failure == nil && session.blockedLoginHost == nil)
+    }
+
+    @Test func failedSignInIsNotReportedAsAPolicyBlock() async throws {
+        let session = BrowserSession(dataStore: .nonPersistent())
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.loadHTMLString("<title>Signing in</title>", baseURL: Site.signIn)
+        try await waitFor("account page") { view.title == "Signing in" && !view.isLoading }
+        session.webView(view, didFailProvisionalNavigation: nil, withError: URLError(.timedOut))
+        #expect(session.blockedLoginHost == nil)
+        #expect(session.failure == session.language.text(.signInFailed))
+        #expect(session.shareableURL == nil)
+    }
+
     @Test func blockedSignInIsRecoverable() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
@@ -314,6 +355,37 @@ struct BrowserTests {
         #expect(session.blockedLoginHost == nil)
         #expect(session.failure == nil)
         #expect(view === session.view)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
+    func publicGrokXEntry() async throws {
+        // Empty, ephemeral store. Only follow the public provider button, then stop
+        // at X without entering credentials or approving an authorization request.
+        let session = BrowserSession(dataStore: .nonPersistent())
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let view = try #require(session.view)
+        view.frame = NSRect(x: 0, y: 0, width: 1100, height: 760)
+        session.restartSignIn()
+        let provider = """
+        (() => {
+          if (location.origin !== 'https://accounts.x.ai' || location.pathname !== '/sign-in') return false;
+          const button = [...document.querySelectorAll('button')].find(el =>
+            /𝕏|with X\\b/i.test(el.innerText) && el.offsetWidth > 0 && !el.disabled);
+          if (!button) return false;
+          button.click();
+          return true;
+        })()
+        """
+        for _ in 0..<120 {
+            if !view.isLoading, (try? await view.evaluateJavaScript(provider)) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        try await waitFor("X public authorization entry", seconds: 25) {
+            session.blockedLoginHost != nil || ["x.com", "twitter.com", "api.x.com"].contains(view.url?.host())
+        }
+        #expect(session.blockedLoginHost == nil && session.failure == nil)
+        #expect(session.current == nil && session.shareableURL == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))

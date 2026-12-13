@@ -158,6 +158,7 @@ final class WorkspaceModel {
         usesGlassStyle = true
         defaults.removeObject(forKey: "hotKey")
         defaults.removeObject(forKey: "menuBar")
+        defaults.removeObject(forKey: "automaticUpdates")
     }
 
     func open(_ link: SidebarLink) {

@@ -69,4 +69,13 @@ for delay in 0 1 2 4; do
     if [[ "$delay" == 4 ]]; then exit 1; fi
 done
 mv "$stage/$app_name.dmg" "dist/$app_name.dmg"
+if [[ "${RIAI_SIGN_UPDATE:-0}" == 1 ]]; then
+    version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Packaging/Info.plist)
+    release="$app_name-$version.dmg"
+    cp "dist/$app_name.dmg" "$stage/$release"
+    swift Scripts/SignUpdate.swift "$stage/$release"
+    (cd "$stage" && shasum -a 256 "$release" > "$release.sha256")
+    mv "$stage/$release" "$stage/$release.sig" "$stage/$release.sha256" dist/
+    echo "Upload $release, $release.sig and $release.sha256 to the v$version release."
+fi
 echo "Built $PWD/dist/$app_name.app and $PWD/dist/$app_name.dmg"

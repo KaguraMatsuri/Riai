@@ -9,6 +9,8 @@ struct AsterApp: App {
     @ViewState private var model = WorkspaceModel()
     private var session: BrowserSession { model.active }
     @ViewState private var shortcut = HotKey()
+    @ViewState private var updater = SoftwareUpdate()
+    @AppStorage("automaticUpdates") private var automaticUpdates = true
     @AppStorage("menuBar") private var menuBar = false
     @AppStorage("hotKey") private var hotKey = false
     @Environment(\.openWindow) private var openWindow
@@ -17,6 +19,16 @@ struct AsterApp: App {
         let language = session.language
         Window("Riai", id: "main") {
             Workspace(model: model)
+                .task(id: automaticUpdates) {
+                    guard automaticUpdates else { return }
+                    do {
+                        try await Task.sleep(for: .seconds(8))
+                        while !Task.isCancelled {
+                            updater.check(automatic: true) { openWindow(id: "software-update") }
+                            try await Task.sleep(for: .seconds(12 * 3600))
+                        }
+                    } catch { return }
+                }
                 .onChange(of: model.languageSelection, initial: true) { _, selection in
                     StandardMenuLanguage.shared.select(selection)
                 }
@@ -27,6 +39,11 @@ struct AsterApp: App {
         .defaultSize(width: 1260, height: 830)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(language.text(.checkUpdates)) {
+                    updater.check { openWindow(id: "software-update") }
+                }
+            }
             CommandGroup(replacing: .newItem) {
                 Button(language.text(.newChat)) { present(); session.newChat() }
                     .keyboardShortcut("n")
@@ -72,8 +89,16 @@ struct AsterApp: App {
                 }
             }
         }
+        Window(Text(language.text(.softwareUpdate)), id: "software-update") {
+            UpdateWindow(updater: updater, model: model)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
+        .defaultPosition(.center)
         Settings {
-            Preferences(model: model, shortcut: shortcut)
+            Preferences(model: model, shortcut: shortcut, updater: updater)
                 .onChange(of: model.languageSelection, initial: true) { _, selection in
                     StandardMenuLanguage.shared.select(selection)
                 }

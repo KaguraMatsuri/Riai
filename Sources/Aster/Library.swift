@@ -3,7 +3,7 @@ import Observation
 
 enum Site {
     static let home = URL(string: "https://grok.com/")!
-    static let signIn = URL(string: "https://grok.com/sign-in?return_to=%2F")!
+    static let signIn = URL(string: "https://accounts.x.ai/sign-in?redirect=grok-com")!
     static let imagine = URL(string: "https://grok.com/imagine")!
 
     enum Destination { case web, account, external, block }

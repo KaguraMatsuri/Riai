@@ -3,6 +3,9 @@ import SwiftUI
 struct Preferences: View {
     @Bindable var model: WorkspaceModel
     let shortcut: HotKey
+    let updater: SoftwareUpdate
+    @Environment(\.openWindow) private var openWindow
+    @AppStorage("automaticUpdates") private var automaticUpdates = true
     @AppStorage("menuBar") private var menuBar = false
     @AppStorage("hotKey") private var hotKey = false
     @ViewState private var confirmReset = false
@@ -32,6 +35,14 @@ struct Preferences: View {
                 Button(language.text(.resetWorkspace)) { model.resetWorkspace() }
                 Button(language.text(.resetSettings)) { model.resetSettings() }
             }.disabled(model.clearing)
+            Section(language.text(.softwareUpdate)) {
+                Toggle(language.text(.autoUpdates), isOn: $automaticUpdates)
+                LabeledContent("Riai \(updater.version)") {
+                    Button(language.text(.checkUpdates)) {
+                        updater.check { openWindow(id: "software-update") }
+                    }
+                }
+            }
             Section(language.text(.localData)) {
                 LabeledContent(language.text(.recentVisits), value: model.library.recent.count.formatted(.number.locale(language.locale)))
                 Button(language.text(.clearRecent)) { model.library.clearRecent() }

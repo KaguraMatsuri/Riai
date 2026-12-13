@@ -55,8 +55,43 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
     // A regional suffix describes a possible redirect, not proof of ownership.
     // BrowserSession also requires a Google login in this particular web view.
     static func isRegionalGoogleAccount(_ host: String) -> Bool {
-        host.wholeMatch(of: /accounts\.google\.(?:cat|(?:(?:co|com)\.)?[a-z]{2})/) != nil
+        host.wholeMatch(of: /(?:accounts|consent)\.google\.(?:cat|(?:(?:co|com)\.)?[a-z]{2})/) != nil
     }
+
+    // Match an identity service label on an exact provider domain. Never trust
+    // arbitrary subdomains, user content, or a URL just because it carries a code.
+    private func isIdentityHost(_ host: String) -> Bool {
+        if host == "accounts.google.com" || host == "consent.google.com" || Self.isRegionalGoogleAccount(host) {
+            return true
+        }
+        if self != .gemini, ["appleid.apple.com", "account.apple.com"].contains(host) {
+            return true
+        }
+        let domains: [String]
+        switch self {
+        case .grok:
+            if host == "auth.grokusercontent.com" { return true }
+            domains = ["x.ai", "spacexsi.com", "grok.com", "grokipedia.com"]
+        case .chatGPT:
+            if ["auth0.openai.com", "setup.auth.openai.com", "login.microsoftonline.com",
+                "login.live.com", "account.live.com"].contains(host) { return true }
+            domains = ["openai.com", "chatgpt.com"]
+        case .claude:
+            domains = ["anthropic.com", "claude.ai"]
+        case .gemini:
+            return false
+        }
+        let labels = host.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        return labels.count == 2 && ["auth", "accounts", "login", "signin", "sso", "oauth"].contains(labels[0])
+            && domains.contains(String(labels[1]))
+    }
+
+    // Shared with the document-start guard so an intermediate consent page
+    // cannot be styled or mistaken for the end of an authentication flow.
+    static let accountPaths = [
+        "login", "sign-in", "signin", "sign-up", "signup", "auth", "oauth", "logout",
+        "callback", "sso", "verify", "magic-link", "consent-bridge", "api/auth"
+    ]
 
     // A shared identity provider never becomes a conversation or media origin.
     func destination(_ url: URL) -> Site.Destination {
@@ -64,34 +99,18 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
               let host = url.host()?.lowercased(), !host.isEmpty, url.user == nil, url.password == nil
         else { return .block }
         guard scheme == "https", url.port == nil || url.port == 443 else { return .external }
-        if host == self.host {
-            let path = url.path.lowercased()
-            let first = url.pathComponents.dropFirst().first?.lowercased() ?? ""
-            if ["login", "sign-in", "signin", "sign-up", "signup", "auth", "oauth", "logout", "callback",
-                "sso", "verify", "magic-link"].contains(first) || path.hasPrefix("/api/auth/") {
-                return .account
-            }
-            return .web
+        let path = url.path.lowercased()
+        func matches(_ routes: [String]) -> Bool {
+            routes.contains { path == "/" + $0 || path.hasPrefix("/" + $0 + "/") }
         }
-        if host == "accounts.google.com" || Self.isRegionalGoogleAccount(host) { return .account }
-        if self != .gemini, ["appleid.apple.com", "account.apple.com"].contains(host) {
-            return .account
-        }
-        switch self {
-        case .grok:
-            if ["accounts.x.ai", "accounts.spacexsi.com", "auth.grok.com", "auth.grokusercontent.com",
-                "auth.grokipedia.com"].contains(host) { return .account }
+        if host == self.host { return matches(Self.accountPaths) ? .account : .web }
+        if isIdentityHost(host) { return .account }
+        if self == .grok {
             if ["x.com", "api.x.com", "twitter.com", "api.twitter.com"].contains(host),
-               ["/i/oauth", "/oauth/", "/i/flow/login", "/login"].contains(where: url.path.hasPrefix) {
+               matches(["i/oauth", "i/oauth2", "oauth", "oauth2", "i/flow/login", "account/access", "login"]) {
                 return .account
             }
-        case .chatGPT:
-            if ["auth.openai.com", "auth0.openai.com", "setup.auth.openai.com", "login.microsoftonline.com",
-                "login.live.com", "account.live.com", "auth.chatgpt.com"].contains(host) { return .account }
-        case .gemini:
-            if host == "consent.google.com" { return .account }
-        case .claude:
-            if ["auth.anthropic.com", "accounts.anthropic.com", "auth.claude.ai"].contains(host) { return .account }
+            if host == "github.com", matches(["login", "session", "sessions"]) { return .account }
         }
         return .external
     }

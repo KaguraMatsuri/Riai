@@ -1,3 +1,5 @@
+import Foundation
+
 enum WebAppearance {
     // Use one tinted SVG background for every row. A separate mask per icon
     // was adding work to WebKit hit testing even over the conversation.
@@ -21,7 +23,8 @@ enum WebAppearance {
     }
 
     private static func pageCheck(_ service: AIService) -> String {
-        #"location.origin === 'https://\#(service.host)' && !/^\/(?:api\/auth|login|sign-in|signin|sign-up|signup|auth|oauth|logout|callback|sso|verify|magic-link)(?:\/|$)/i.test(location.pathname)"#
+        let routes = AIService.accountPaths.joined(separator: "|").replacingOccurrences(of: "/", with: #"\/"#)
+        return #"location.origin === 'https://\#(service.host)' && !/^\/(?:\#(routes))(?:\/|$)/i.test(location.pathname)"#
     }
 
     static func install(for service: AIService, enabled: Bool, accent: String) -> String {

@@ -7,6 +7,8 @@ struct LibraryTests {
         // Representative redirects, with no live credentials or dependency on the order of providers.
         for route in [
             "x.com/i/oauth2/authorize", "accounts.x.ai/oauth/callback", "accounts.spacexsi.com/",
+            "auth.x.ai/", "auth.x.ai/oauth/callback", "auth.spacexsi.com/callback",
+            "github.com/login/oauth/authorize", "github.com/sessions/two-factor", "grok.com/consent-bridge",
             "auth.grok.com/", "auth.grokipedia.com/", "auth.grokusercontent.com/"
         ] {
             let url = try #require(URL(string: "https://\(route)?state=fixture"))
@@ -21,8 +23,30 @@ struct LibraryTests {
         }
     }
 
+    @Test func identityHostsAreScopedToTheirService() throws {
+        for (service, host) in [(AIService.grok, "auth.x.ai"), (.grok, "login.grok.com"),
+                                (.chatGPT, "accounts.openai.com"), (.chatGPT, "setup.auth.openai.com"),
+                                (.claude, "login.anthropic.com"), (.claude, "accounts.claude.ai"),
+                                (.gemini, "consent.google.com")] {
+            let callback = try #require(URL(string: "https://\(host):443/return?code=fixture"))
+            #expect(service.destination(callback) == .account)
+            #expect(AIService.matching(callback) == nil)
+            for other in AIService.allCases where other != service && service != .gemini {
+                #expect(other.destination(callback) == .external)
+            }
+            for invalid in ["http://\(host)/", "https://\(host):444/", "https://user@\(host)/",
+                            "https://\(host).example.org/", "https://untrusted.\(host)/"] {
+                #expect(service.destination(try #require(URL(string: invalid))) != .account)
+            }
+        }
+        for host in ["other.x.ai", "authx.ai", "accounts.x.ai.evil.org", "login.grokusercontent.com"] {
+            #expect(Site.destination(try #require(URL(string: "https://\(host)/"))) == .external)
+        }
+    }
+
     @Test func routes() throws {
-        for address in ["https://grok.com.attacker.example", "https://grok.com:8443", "http://grok.com/", "https://x.com/post"] {
+        for address in ["https://grok.com.attacker.example", "https://grok.com:8443", "http://grok.com/", "https://x.com/post",
+                        "https://github.com/KaguraMatsuri/Riai", "https://github.com/login-fake", "https://x.com/login-fake"] {
             #expect(Site.destination(try #require(URL(string: address))) == .external)
         }
         for address in ["javascript:alert(1)", "file:///tmp/demo", "https://name:secret@grok.com/c/987654"] {

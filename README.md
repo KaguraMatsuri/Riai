@@ -1,9 +1,5 @@
-# Riai
+# Riai — A macOS client for GrokAI and multi-web AI orchestration.
 
-A macOS client for Grok and a workspace for multiple AI web apps.
-
-Switch easily between Grok, ChatGPT, Gemini, and Claude.
-
-**Coming soon** — A compact floating window for quick questions and multi-window layouts for your AI assistants.
+You can easily switch between Grok, ChatGPT, Gemini, and Claude. A small-window Q&A mode and multi-window orchestration are also coming soon.
 
 ![Grok and ChatGPT side by side in Riai on macOS](docs/images/riai-split-view.png)

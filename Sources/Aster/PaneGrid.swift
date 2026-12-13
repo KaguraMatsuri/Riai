@@ -89,13 +89,20 @@ struct PaneGrid: View {
 
     var body: some View {
         let visible = model.visible
+        // Switching tabs keeps the already visited pages attached to this window.
+        // Split view only mounts its own panes, even when one is maximized.
+        let mounted = model.order.count == 1 ? AIService.allCases.filter {
+            $0 == model.selected || model.session($0).view != nil
+        } : visible
         GeometryReader { proxy in
             let frames = PaneFrames(size: proxy.size, count: visible.count, stacked: model.stacked,
                                     split: resizing ?? model.split)
             let target = moving.flatMap { move in frames.pages.firstIndex { $0.contains(move.location) } }
             ZStack(alignment: .topLeading) {
-                ForEach(Array(visible.enumerated()), id: \.element) { index, service in
-                    let frame = frames.pages[index]
+                ForEach(mounted) { service in
+                    let index = visible.firstIndex(of: service)
+                    let hidden = index == nil
+                    let frame = frames.pages[index ?? 0]
                     let pane = model.session(service)
                     let selected = model.selected == service
                     let multi = visible.count > 1
@@ -105,7 +112,7 @@ struct PaneGrid: View {
                             PaneHeader(model: model, session: pane, selected: selected,
                                        gesture: titleGesture(service, visible: visible, frames: frames))
                         }
-                        PageContent(model: model, session: pane)
+                        PageContent(model: model, session: pane, hidden: hidden)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(width: frame.width, height: frame.height)
@@ -118,7 +125,7 @@ struct PaneGrid: View {
                         }
                     }
                     .overlay {
-                        if target == index && !dragging {
+                        if let index, target == index && !dragging {
                             Rectangle().fill(Color.accentColor.opacity(0.12))
                                 .strokeBorder(Color.accentColor, lineWidth: 3)
                                 .allowsHitTesting(false)
@@ -126,7 +133,10 @@ struct PaneGrid: View {
                     }
                     .position(x: frame.midX, y: frame.midY)
                     .offset(dragging ? moving?.offset ?? .zero : .zero)
-                    .zIndex(dragging ? 1 : 0)
+                    .opacity(hidden ? 0 : 1)
+                    .allowsHitTesting(!hidden)
+                    .accessibilityHidden(hidden)
+                    .zIndex(dragging ? 1 : hidden ? -1 : 0)
                     .transition(.identity)
                 }
                 if let column = frames.column { divider(column, column: true, size: proxy.size) }

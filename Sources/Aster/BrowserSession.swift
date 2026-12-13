@@ -282,7 +282,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func focus() {
-        if let view { view.window?.makeFirstResponder(view) }
+        guard let view, !view.isHiddenOrHasHiddenAncestor, let window = view.window,
+              window.attachedSheet == nil else { return }
+        window.makeFirstResponder(view)
     }
 
     var shareableURL: URL? {
@@ -480,10 +482,16 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 }
 
 extension BrowserSession: WKUIDelegate {
+    // A cached tab still has a window. It must not present sheets or ask for
+    // permissions over the site the user is interacting with.
+    private func presentationWindow(for webView: WKWebView) -> NSWindow? {
+        webView.isHiddenOrHasHiddenAncestor ? nil : webView.window
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard navigationAction.targetFrame == nil, let target = navigationAction.request.url,
-              webView === view else { return nil }
+              webView === view, !webView.isHiddenOrHasHiddenAncestor else { return nil }
         if service.destination(target) == .web && navigationAction.navigationType == .linkActivated {
             navigate(target)
             return nil
@@ -530,7 +538,7 @@ extension BrowserSession: WKUIDelegate {
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
-        guard let window = webView.window else { return nil }
+        guard let window = presentationWindow(for: webView) else { return nil }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
@@ -541,13 +549,13 @@ extension BrowserSession: WKUIDelegate {
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         guard webView === view, frame.isMainFrame, origin.protocol == "https",
               origin.host == service.host, [0, 443].contains(origin.port),
-              webView.url.map(service.destination) == .web, webView.window != nil else { return .deny }
+              webView.url.map(service.destination) == .web, presentationWindow(for: webView) != nil else { return .deny }
         return .prompt
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        guard let window = webView.window, frame.isMainFrame else { return false }
+        guard let window = presentationWindow(for: webView), frame.isMainFrame else { return false }
         let alert = NSAlert()
         alert.messageText = frame.securityOrigin.host
         alert.informativeText = message
@@ -558,7 +566,7 @@ extension BrowserSession: WKUIDelegate {
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async {
-        guard let window = webView.window, frame.isMainFrame else { return }
+        guard let window = presentationWindow(for: webView), frame.isMainFrame else { return }
         let alert = NSAlert()
         alert.messageText = frame.securityOrigin.host
         alert.informativeText = message
@@ -568,7 +576,7 @@ extension BrowserSession: WKUIDelegate {
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
-        guard let window = webView.window, frame.isMainFrame else { return nil }
+        guard let window = presentationWindow(for: webView), frame.isMainFrame else { return nil }
         let alert = NSAlert()
         alert.messageText = frame.securityOrigin.host
         alert.informativeText = prompt

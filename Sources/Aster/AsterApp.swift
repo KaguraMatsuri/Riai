@@ -193,13 +193,15 @@ struct Workspace: View {
 struct PageContent: View {
     let model: WorkspaceModel
     let session: BrowserSession
+    let hidden: Bool
 
     var body: some View {
         let language = session.language
         ZStack {
             Color(nsColor: .textBackgroundColor)
             if let view = session.view {
-                BrowserSurface(view: view, model: model, service: session.service).id(ObjectIdentifier(view))
+                BrowserSurface(view: view, model: model, service: session.service, hidden: hidden)
+                    .id(ObjectIdentifier(view))
             }
             if session.view == nil {
                 ProgressView(language.text(session.clearing ? .clearingSiteData : .opening))
@@ -231,69 +233,7 @@ struct PageContent: View {
             TransferStatus(files: session.files, language: language)
         }
         .task {
-            if !model.clearing { session.start() }
-        }
-    }
-}
-
-// Each label is a complete click target. A selected service must also be
-// clickable so the user can leave a split by choosing the current page.
-struct ServiceSwitcher: View {
-    let model: WorkspaceModel
-
-    @Namespace private var selection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        Group {
-            if #available(macOS 26, *) {
-                GlassEffectContainer(spacing: 0) { choices }
-            } else {
-                choices
-            }
-        }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.08), value: model.selected)
-        .disabled(model.clearing)
-    }
-
-    private var choices: some View {
-        HStack(spacing: 0) {
-            ForEach(AIService.allCases) { service in
-                let active = service == model.selected
-                Button {
-                    model.select(service)
-                } label: {
-                    Text(service.rawValue)
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background {
-                            if active { selectionGlass }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-    }
-
-    // Only the selection moves. The four labels and their hit targets stay put
-    // even when another click interrupts the animation.
-    @ViewBuilder private var selectionGlass: some View {
-        if #available(macOS 26, *), !reduceTransparency {
-            Color.clear
-                .glassEffect(.regular.tint(Color.accentColor.opacity(0.24)).interactive(), in: .capsule)
-                .glassEffectID("selectedService", in: selection)
-                .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
-        } else {
-            Capsule()
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay(Capsule().fill(Color.accentColor.opacity(reduceTransparency ? 0.25 : 0.12)))
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
-                .matchedGeometryEffect(id: "selectedService", in: selection)
+            if !hidden && !model.clearing { session.start() }
         }
     }
 }
@@ -322,23 +262,51 @@ private struct BrowserSurface: NSViewRepresentable {
     let view: WKWebView
     let model: WorkspaceModel
     let service: AIService
+    let hidden: Bool
 
-    func makeNSView(context: Context) -> WKWebView {
-        context.coordinator.observe(view, model: model, service: service)
-        // A previously detached view cannot take focus until AppKit mounts it.
-        DispatchQueue.main.async { [weak model, weak view] in
-            guard let model, model.selected == service, let view, model.active.view === view,
-                  let window = view.window, window.attachedSheet == nil else { return }
-            window.makeFirstResponder(view)
+    // Resizing the window should only trigger responsive layout on visible
+    // pages. Catch a background page up once when it returns to the front.
+    final class Host: NSView {
+        let page: WKWebView
+
+        init(_ page: WKWebView) {
+            self.page = page
+            super.init(frame: .zero)
+            addSubview(page)
         }
-        return view
+
+        required init?(coder: NSCoder) { nil }
+
+        override func resizeSubviews(withOldSize oldSize: NSSize) {
+            if !page.isHidden { page.frame = bounds }
+        }
     }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    func makeNSView(context: Context) -> Host {
+        Host(view)
+    }
+
+    func updateNSView(_ host: Host, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.hidden != hidden else { return }
+        coordinator.hidden = hidden
+        // Tell WebKit the page is inactive so its scheduling policy takes effect.
+        view.isHidden = hidden
+        if hidden { coordinator.stop(); return }
+        if !host.bounds.isEmpty && view.frame != host.bounds { view.frame = host.bounds }
+        coordinator.observe(view, model: model, service: service)
+        // Wait for AppKit to finish attaching or unhiding the selected page.
+        DispatchQueue.main.async { [weak model, weak view] in
+            guard let model, model.selected == service, let view, model.active.view === view else { return }
+            model.active.focus()
+        }
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
-    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) { coordinator.stop() }
+    static func dismantleNSView(_ host: Host, coordinator: Coordinator) { coordinator.stop() }
 
     // Observe the native click without adding a transparent view over WebKit.
     @MainActor final class Coordinator {
+        var hidden: Bool?
         private var monitor: Any?
         func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {

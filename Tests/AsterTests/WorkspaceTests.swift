@@ -454,10 +454,12 @@ extension WorkspaceTests {
             }
             host.layoutSubtreeIfNeeded()
             let point = host.convert(CGPoint(x: host.bounds.width * fraction, y: host.bounds.midY), to: nil)
-            try mouse(.leftMouseDown, at: point, in: window)
-            try await Task.sleep(for: .milliseconds(40))
-            try mouse(.leftMouseUp, at: point, in: window)
-            try await Task.sleep(for: .milliseconds(35))
+            // Resolve the actual hit at each point and exercise the native action.
+            let parent = try #require(host.superview)
+            let button = try #require(host.hitTest(parent.convert(point, from: nil)) as? NSButton)
+            #expect(button.title == service.rawValue)
+            #expect(button.sendAction(button.action!, to: button.target))
+            try await Task.sleep(for: .milliseconds(45))
             #expect(model.visible == [service])
         }
     }
@@ -587,5 +589,238 @@ extension WorkspaceTests {
         #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
         pane.toggleSidebar()
         try await wait { web.title == "Native" }
+    }
+}
+
+extension WorkspaceTests {
+    @Test func selectionSlidesUnderFixedReadableButtons() async throws {
+        _ = NSApplication.shared
+        let strip = ServiceSwitcher.Strip()
+        strip.frame.size = strip.intrinsicContentSize
+        let window = NSPanel(contentRect: strip.bounds, styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.contentView = strip
+        window.appearance = NSAppearance(named: .aqua)
+        window.orderFront(nil)
+        strip.update(selected: .grok, enabled: true, reduceMotion: false, reduceTransparency: false)
+        strip.layoutSubtreeIfNeeded()
+        let buttons = strip.subviews.compactMap { $0 as? NSButton }.sorted { $0.frame.minX < $1.frame.minX }
+        let frames = buttons.map(\.frame)
+        try #require(buttons.map(\.title) == AIService.allCases.map(\.rawValue))
+        let indicator = try #require(strip.subviews.first)
+        #expect(indicator.frame == frames[0])
+        #expect(!buttons.contains { $0 === indicator })
+        try await Task.sleep(for: .milliseconds(75))
+        strip.update(selected: .claude, enabled: true, reduceMotion: false, reduceTransparency: false)
+        try await wait(for: 1) {
+            guard let x = indicator.layer?.presentation()?.frame.minX else { return false }
+            return x > frames[0].minX && x < frames[3].minX
+        }
+        // Reverse before the first transition finishes.
+        strip.update(selected: .chatGPT, enabled: true, reduceMotion: false, reduceTransparency: false)
+        try await wait(for: 1) {
+            guard let frame = indicator.layer?.presentation()?.frame else { return false }
+            return abs(frame.minX - frames[1].minX) < 0.5 && abs(frame.width - frames[1].width) < 0.5
+        }
+        #expect(buttons.map(\.frame) == frames)
+        #expect(strip.hitTest(NSPoint(x: frames[1].midX, y: frames[1].midY)) === buttons[1])
+        // Native glass samples the window appearance. Check the composited
+        // label against its own background in both system appearances.
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await Task.sleep(for: .milliseconds(100))
+            let bitmap = try #require(strip.bitmapImageRepForCachingDisplay(in: strip.bounds))
+            strip.cacheDisplay(in: strip.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / strip.bounds.width
+            let rect = frames[1]
+            let sample = try #require(bitmap.colorAt(x: Int((rect.minX + 6) * scale),
+                                                     y: Int(rect.midY * scale))?.usingColorSpace(.sRGB))
+            let text = rect.insetBy(dx: 9, dy: 7)
+            var contrastingPixels = 0
+            for y in Int(text.minY * scale)..<Int(text.maxY * scale) {
+                for x in Int(text.minX * scale)..<Int(text.maxX * scale) {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let background = sample.alphaComponent * sample.brightnessComponent +
+                        (1 - sample.alphaComponent) * (dark ? 0 : 1)
+                    let delta = (pixel.brightnessComponent - background) * (dark ? 1 : -1)
+                    if pixel.alphaComponent > 0.8 && delta > 0.45 { contrastingPixels += 1 }
+                }
+            }
+            #expect(contrastingPixels > 20)
+        }
+        strip.update(selected: .gemini, enabled: true, reduceMotion: true, reduceTransparency: true)
+        #expect(indicator.frame == frames[2])
+    }
+}
+
+extension WorkspaceTests {
+    @Test func chatGPTDoesNotPaintInsideCompositeRows() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent(), defaults: defaults)
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 1080, height: 720)
+        web.loadHTMLString("""
+            <title>Composite</title>
+            <style>
+            .row {display:flex;width:240px;background:rgb(238,238,238);border-radius:12px}
+            .row a,.row button,.row [role=button] {background:transparent;border-radius:0}
+            </style>
+            <aside id="ds-sidebar"><nav>
+              <div class="row" data-active="true"><a aria-current="page" href="/c/12345678">Learning</a>
+              <button id="pin" onclick="document.title='Pin'">Pin</button>
+              <button id="more" onclick="document.title='More'">More</button></div>
+              <div class="row" role="button" aria-selected="true"><div role="button" data-active="true">Model</div></div>
+            </nav></aside>
+            <div role="menu"><div class="row" role="menuitem" data-highlighted>
+              <button aria-selected="true">Model</button></div></div>
+            """, baseURL: AIService.chatGPT.home)
+        try await wait { !web.isLoading && web.title == "Composite" }
+        let result = try await web.evaluateJavaScript("""
+            [...document.querySelectorAll('.row')].every(row =>
+                getComputedStyle(row).backgroundColor === 'rgb(238, 238, 238)' &&
+                [...row.children].every(item => getComputedStyle(item).backgroundColor === 'rgba(0, 0, 0, 0)')) &&
+            getComputedStyle(document.querySelector('[role=menu]')).boxShadow !== 'none' &&
+            getComputedStyle(document.querySelector('aside')).backgroundImage !== 'none'
+            """)
+        #expect(result as? Bool == true)
+        for id in ["pin", "more"] {
+            _ = try await web.evaluateJavaScript("document.getElementById('\(id)').click()")
+            try await wait { web.title == id.capitalized }
+        }
+    }
+
+    @Test func popupGlassStaysOffPositioningContainers() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for service in AIService.allCases {
+            let pane = BrowserSession(service: service, dataStore: .nonPersistent(), defaults: defaults)
+            pane.start(at: nil)
+            defer { pane.shutDown() }
+            let web = try #require(pane.view)
+            web.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+            web.loadHTMLString("""
+                <title>Menu</title>
+                <style>
+                .wrap {position:fixed; inset:120px 0 0 280px; margin:0; padding:0; width:auto; height:auto;
+                       background:transparent; border:none;box-shadow:none;backdrop-filter:none}
+                [role=menu]{width:255px;height:132px}
+                </style>
+                <div class="wrap cdk-overlay-connected-position-bounding-box" popover="manual">
+                  <div class="cdk-overlay-pane"><div role="menu"><button role="menuitem">More</button></div></div>
+                </div>
+                <div class="wrap" popover="manual"><div role="menu">Actions</div></div>
+                <script>for (const e of document.querySelectorAll('[popover]')) e.showPopover()</script>
+                """, baseURL: service.home)
+            try await wait { !web.isLoading && web.title == "Menu" }
+            let result = try await web.evaluateJavaScript("""
+                [...document.querySelectorAll('.wrap')].every(el =>
+                    getComputedStyle(el).backdropFilter === 'none' && getComputedStyle(el).boxShadow === 'none' &&
+                    getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') &&
+                [...document.querySelectorAll('[role=menu]')].every(el =>
+                    getComputedStyle(el).boxShadow !== 'none' && el.offsetWidth === 255 && el.offsetHeight === 132)
+                """)
+            #expect(result as? Bool == true, "Extra glass on \(service.rawValue)")
+        }
+    }
+}
+
+extension WorkspaceTests {
+    @Test func warmSinglePageSwitches() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        let sites = AIService.allCases
+        defer { for site in sites { model.session(site).shutDown() } }
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 1180, height: 740),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.close() }
+        let host = NSHostingView(rootView: PaneGrid(model: model))
+        var pages: [AIService: WKWebView] = [:]
+        for site in sites {
+            let pane = model.session(site)
+            #expect(pane.view == nil)
+            pane.start(at: nil)
+            model.select(site)
+            if window.contentView !== host {
+                window.contentView = host
+                window.orderFront(nil)
+            }
+            let web = try #require(pane.view)
+            pages[site] = web
+            web.loadHTMLString("<title>Ready</title><textarea></textarea>", baseURL: site.home)
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return web.window === window && !web.isHiddenOrHasHiddenAncestor && !web.isLoading && web.title == "Ready"
+            }
+            _ = try await web.evaluateJavaScript("document.querySelector('textarea').value = '\(site.rawValue)'")
+        }
+
+        var detachments = 0
+        var durations: [Double] = []
+        for _ in 0..<5 {
+            for site in sites {
+                let previous = try #require(model.active.view)
+                let next = try #require(pages[site])
+                let start = CACurrentMediaTime()
+                model.select(site)
+                host.layoutSubtreeIfNeeded()
+                while next.window !== window || next.isHiddenOrHasHiddenAncestor ||
+                      (previous.window != nil && !previous.isHiddenOrHasHiddenAncestor) {
+                    guard CACurrentMediaTime() - start < 2 else { throw CocoaError(.coderValueNotFound) }
+                    try await Task.sleep(for: .milliseconds(1))
+                    host.layoutSubtreeIfNeeded()
+                }
+                durations.append((CACurrentMediaTime() - start) * 1000)
+                if previous.window == nil { detachments += 1 }
+                #expect(model.active.view === next)
+                #expect(pages.values.filter { $0.window === window && !$0.isHiddenOrHasHiddenAncestor } == [next])
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        print("Single pane switches", durations.count, "detached", detachments,
+              "median layout ms", durations.sorted()[durations.count / 2])
+        #expect(detachments == 0)
+        let front = try #require(model.active.view)
+        let background = try #require(pages[.grok])
+        let originalSize = background.frame.size
+        window.setContentSize(NSSize(width: 910, height: 600))
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return front.frame.width == 910
+        }
+        #expect(background.frame.size == originalSize)
+        model.select(.grok)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return background.frame.size == front.frame.size && !background.isHiddenOrHasHiddenAncestor
+        }
+        try await wait { (window.firstResponder as? NSView)?.isDescendant(of: background) == true }
+        model.session(.claude).focus()
+        #expect((window.firstResponder as? NSView)?.isDescendant(of: background) == true)
+        model.add(.gemini)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return pages[.gemini]?.isHiddenOrHasHiddenAncestor == false &&
+                pages[.gemini]?.window === window && background.frame.width < 500 && front.window == nil
+        }
+        for (site, web) in pages {
+            let value = try await web.evaluateJavaScript("document.querySelector('textarea').value")
+            #expect(value as? String == site.rawValue)
+        }
     }
 }

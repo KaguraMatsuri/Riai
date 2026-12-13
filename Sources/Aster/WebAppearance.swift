@@ -26,7 +26,7 @@ enum WebAppearance {
 
     static func install(for service: AIService, enabled: Bool, accent: String) -> String {
         let sidebar = sidebarStyle(for: service)
-        let stylesheet = palette + sidebar + popups
+        let stylesheet = palette + sidebar + popups + (service == .chatGPT ? "" : menuItems)
         return #"""
         (() => {
             if (!(\#(pageCheck(service)))) return;
@@ -278,6 +278,17 @@ enum WebAppearance {
             background-color: transparent !important;
             scrollbar-width: thin;
         }
+        @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+            :is(\#(selector)) { background: light-dark(#f4f4f7, #242427) !important; }
+        }
+        \#(service == .chatGPT ? "" : sidebarItems(selector))
+        """#
+    }
+
+    // ChatGPT paints the entire history row, including its pin and overflow
+    // controls. Keep its own hover and selected states on composite controls.
+    private static func sidebarItems(_ selector: String) -> String {
+        #"""
         :is(\#(selector)) :is(a, button, [role="button"]) {
             border-radius: 12px !important;
         }
@@ -287,22 +298,16 @@ enum WebAppearance {
         :is(\#(selector)) :is([aria-current="page"], [aria-selected="true"], [data-active="true"]) {
             background-color: color-mix(in srgb, var(--riai-accent) 18%, transparent) !important;
         }
-        @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-            :is(\#(selector)) { background: light-dark(#f4f4f7, #242427) !important; }
-        }
         @media (prefers-reduced-motion: no-preference) {
             :where(\#(selector)) :where(a, button) { transition: background-color 105ms ease-out; }
         }
         """#
     }
 
-    private static let popups = #"""
-    @media (max-width: 760px) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-        :root { --riai-blur: saturate(130%) blur(9px); }
-    }
-    /* Match the surface, not its portal, focus guards, backdrop or positioning
-       wrapper. A list of results inside a dialog shares the dialog's glass. */
-    :root :is(
+    // Angular CDK can use an HTML popover as a viewport-sized positioning
+    // box. Only its menu gets glass, including during the opening transition.
+    private static let surface = #"""
+    :is(
         dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"],
         [role="menu"], [role="tooltip"], [popover], [data-sonner-toast],
         [data-slot="popover-content"], [data-slot="hover-card-content"],
@@ -312,7 +317,23 @@ enum WebAppearance {
         [role="listbox"]:is([data-side], [data-open], [data-state="open"])
     ):not([role="presentation"], [data-grok-overlay], [data-dialog-overlay],
            [data-base-ui-focus-guard], [data-base-ui-portal],
-           :is(dialog, [role="dialog"], [role="menu"], [popover]) [role="listbox"]) {
+           .cdk-overlay-container, .cdk-overlay-connected-position-bounding-box, .cdk-global-overlay-wrapper,
+           .cdk-overlay-backdrop, .cdk-overlay-popover, .cdk-overlay-pane:not([role]),
+           .cdk-visually-hidden, .cdk-visually-hidden [role="tooltip"],
+           [popover]:not(dialog,[role="dialog"],[role="alertdialog"]):has(
+               .cdk-overlay-pane, [role="menu"], [role="dialog"], [role="alertdialog"],
+               [role="listbox"], [role="tooltip"], [data-slot="popover-content"]
+           ),
+           :is(dialog, [role="dialog"], [role="menu"], [popover]) [role="listbox"])
+    """#
+
+    private static let popups = #"""
+    @media (max-width: 760px) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+        :root { --riai-blur: saturate(130%) blur(9px); }
+    }
+    /* Match the surface, not its portal, focus guards, backdrop or positioning
+       wrapper. A list of results inside a dialog shares the dialog's glass. */
+    :root \#(surface) {
         background: var(--riai-popup-fill) !important;
         -webkit-backdrop-filter: var(--riai-blur) !important;
         backdrop-filter: var(--riai-blur) !important;
@@ -325,13 +346,6 @@ enum WebAppearance {
         --riai-popup-radius: 10px;
         color: var(--riai-ink) !important;
     }
-    [role="menu"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
-        border-radius: 10px !important;
-    }
-    [role="menu"] [role^="menuitem"]:is(:hover, [data-highlighted]):not([aria-disabled="true"], :disabled) {
-        background-color: color-mix(in srgb, var(--riai-accent) 15%, transparent) !important;
-    }
-
     /* Keep Grok's transition durations and geometry. In particular, zero
        duration when dragging the divider must stay zero. */
     @media (prefers-reduced-motion: no-preference) {
@@ -341,11 +355,11 @@ enum WebAppearance {
         :where(#app-sidebar button, [data-leading-chrome] button, [role="menu"] [role^="menuitem"]) {
             transition: background-color 105ms ease-out;
         }
-        :where([role="menu"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [popover]) {
+        :where(\#(surface)) {
             transition: opacity 130ms ease-out;
         }
         @starting-style {
-            :where([role="menu"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [popover]) {
+            :where(\#(surface)) {
                 opacity: 0;
             }
         }
@@ -354,6 +368,15 @@ enum WebAppearance {
         #app-sidebar, #app-sidebar > div:first-child:has(> header) {
             transition-duration: 0s !important;
         }
+    }
+    """#
+
+    private static let menuItems = #"""
+    [role="menu"] :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
+        border-radius: 10px !important;
+    }
+    [role="menu"] [role^="menuitem"]:is(:hover, [data-highlighted]):not([aria-disabled="true"], :disabled) {
+        background-color: color-mix(in srgb, var(--riai-accent) 15%, transparent) !important;
     }
     """#
 

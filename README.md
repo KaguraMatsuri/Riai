@@ -1,6 +1,12 @@
 # Riai
 
-个人自用的 macOS 客户端。使用 SwiftUI、AppKit 和系统 WebKit。首次启动时只打开 [Grok](https://grok.com/)，可切换或同时显示 [ChatGPT](https://chatgpt.com/)、[Gemini](https://gemini.google.com/app) 和 [Claude](https://claude.ai/new)。各站点使用网页账号，无需开发者 API 密钥。Riai 与各服务提供方无隶属关系。
+Riai 是一款使用 SwiftUI、AppKit 和系统 WebKit 构建的 macOS 客户端。首次启动时打开 [Grok](https://grok.com/)，可切换到 [ChatGPT](https://chatgpt.com/)、[Gemini](https://gemini.google.com/app) 或 [Claude](https://claude.ai/new)，也能在同一窗口分屏使用最多四个站点。各站点使用网页账号，无需开发者 API 密钥。Riai 与各服务提供方无隶属关系。
+
+## 下载与安装
+
+[下载 Riai 1.0 通用安装包](https://github.com/KaguraMatsuri/Riai/releases/download/v1.0/Riai-1.0.dmg) · [发行说明与 SHA-256 校验值](https://github.com/KaguraMatsuri/Riai/releases/tag/v1.0)
+
+支持 macOS 15 及以上版本，适用于 Apple Silicon 和 Intel Mac。打开 DMG，将 Riai 拖入「应用程序」。此版本使用本地临时签名，未经 Apple 公证，首次启动时 macOS 可能会阻止打开。
 
 ## 运行
 

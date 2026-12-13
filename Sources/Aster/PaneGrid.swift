@@ -37,6 +37,10 @@ struct LayoutCommands: View {
                 }
             }
         }
+        Divider()
+        Button(language.text(.resetWorkspace), systemImage: "arrow.counterclockwise") {
+            model.resetWorkspace()
+        }.disabled(model.clearing)
     }
 }
 

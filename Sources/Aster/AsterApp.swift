@@ -241,7 +241,23 @@ struct PageContent: View {
 struct ServiceSwitcher: View {
     let model: WorkspaceModel
 
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
+        Group {
+            if #available(macOS 26, *) {
+                GlassEffectContainer(spacing: 0) { choices }
+            } else {
+                choices
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.08), value: model.selected)
+        .disabled(model.clearing)
+    }
+
+    private var choices: some View {
         HStack(spacing: 0) {
             ForEach(AIService.allCases) { service in
                 let active = service == model.selected
@@ -250,16 +266,35 @@ struct ServiceSwitcher: View {
                 } label: {
                     Text(service.rawValue)
                         .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 10)
                         .frame(height: 28)
-                        .background(active ? Color.accentColor.opacity(0.17) : Color.clear, in: Capsule())
+                        .background {
+                            if active { selectionGlass }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
-        .disabled(model.clearing)
+    }
+
+    // Only the selection moves. The four labels and their hit targets stay put
+    // even when another click interrupts the animation.
+    @ViewBuilder private var selectionGlass: some View {
+        if #available(macOS 26, *), !reduceTransparency {
+            Color.clear
+                .glassEffect(.regular.tint(Color.accentColor.opacity(0.24)).interactive(), in: .capsule)
+                .glassEffectID("selectedService", in: selection)
+                .glassEffectTransition(reduceMotion ? .identity : .matchedGeometry)
+        } else {
+            Capsule()
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(Capsule().fill(Color.accentColor.opacity(reduceTransparency ? 0.25 : 0.12)))
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.1), radius: 2, y: 1)
+                .matchedGeometryEffect(id: "selectedService", in: selection)
+        }
     }
 }
 

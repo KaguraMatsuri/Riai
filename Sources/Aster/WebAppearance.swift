@@ -26,7 +26,7 @@ enum WebAppearance {
 
     static func install(for service: AIService, enabled: Bool, accent: String) -> String {
         let sidebar = sidebarStyle(for: service)
-        let stylesheet = palette + sidebar + popups + (service == .chatGPT ? "" : menuItems)
+        let stylesheet = palette + sidebar + popups + (service == .grok ? menuItems : "")
         return #"""
         (() => {
             if (!(\#(pageCheck(service)))) return;
@@ -41,6 +41,10 @@ enum WebAppearance {
                     chrome.textContent = `\#(service == .grok ? pageChrome : "")`;
                     host.append(chrome);
                 }
+                const controls = document.createElement('style');
+                controls.id = 'riai-sidebar-controls';
+                controls.textContent = `\#(controlStyle(for: service))`;
+                host.append(controls);
                 const style = document.createElement('style');
                 style.id = 'riai-glass-style';
                 style.textContent = `\#(stylesheet)`;
@@ -58,7 +62,11 @@ enum WebAppearance {
         if (location.origin !== 'https://\#(service.host)' || (\#(pageCheck(service)))) return;
         document.getElementById('riai-glass-style')?.remove();
         document.getElementById('riai-page-style')?.remove();
-        globalThis.riaiCloseDrawer?.();
+        document.getElementById('riai-sidebar-controls')?.remove();
+        clearTimeout(globalThis.riaiMotionTimer);
+        document.documentElement?.removeAttribute('data-riai-toggling');
+        globalThis.riaiCloseDrawer?.(true);
+        globalThis.riaiRestoreRail?.(true);
         document.getElementById('riai-fold-style')?.remove();
         document.querySelector('[data-riai-fold]')?.removeAttribute('data-riai-fold');
         document.documentElement?.style.removeProperty('--riai-system-accent');
@@ -83,6 +91,31 @@ enum WebAppearance {
 
     // Grok removes aria-controls when collapsed, but keeps the keyboard shortcut.
     private static let sidebarToggle = #"button:is([aria-controls="app-sidebar"], [aria-keyshortcuts~="Meta+B"])"#
+
+    // Keep the website's native handlers and responsive variants in the DOM.
+    // The native toolbar owns this control even if glass styling is turned off.
+    private static func controlStyle(for service: AIService) -> String {
+        let labels = [
+            "Open sidebar", "Close sidebar", "Toggle sidebar", "Expand sidebar", "Collapse sidebar",
+            "Show sidebar", "Hide sidebar", "Open side navigation", "Close side navigation",
+            "打开边栏", "关闭边栏", "切换边栏", "打开侧边栏", "关闭侧边栏", "切换侧边栏",
+            "展开侧边栏", "收起侧边栏", "打开侧栏", "关闭侧栏", "切换侧栏",
+            "開啟側邊欄", "關閉側邊欄", "切換側邊欄", "開啟側欄", "關閉側欄", "切換側欄",
+            "開啟側邊列", "關閉側邊列", "切換側邊列", "サイドバーを開く", "サイドバーを閉じる",
+            "サイドバーを切り替える", "Seitenleiste öffnen", "Seitenleiste schließen", "Seitenleiste umschalten",
+            "Abrir barra lateral", "Cerrar barra lateral", "Alternar barra lateral",
+            "Öppna sidofältet", "Stäng sidofältet", "Άνοιγμα πλαϊνής γραμμής", "Κλείσιμο πλαϊνής γραμμής"
+        ]
+        let named = labels.map { #"[aria-label="\#($0)" i], [title="\#($0)" i]"# }.joined(separator: ",")
+        let wrapper = service == .grok
+            ? #", [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child)"# : ""
+        return #"""
+        :root :is(\#(controlSelector(for: service))):not([role="presentation"], [aria-hidden="true"]),
+        :root :is(button,[role="button"]):is(\#(named)):not([aria-hidden="true"])\#(wrapper) {
+            display: none !important;
+        }
+        """#
+    }
 
     private static let palette = #"""
     :root {
@@ -114,6 +147,11 @@ enum WebAppearance {
     /* The desktop panel sits next to the conversation. Keep the highlights
        static so scrolling and resizing don't sample a window-height backdrop. */
     :where(aside#app-sidebar) { position: relative; }
+    @media (prefers-reduced-motion: no-preference) {
+        :where([data-riai-toggling] #app-sidebar) {
+            transition: transform 210ms ease-out, translate 210ms ease-out, width 210ms ease-out;
+        }
+    }
     aside#app-sidebar {
         isolation: isolate;
         background: transparent !important;
@@ -142,12 +180,6 @@ enum WebAppearance {
     }
     #app-sidebar header { padding-inline-end: 8px !important; }
 
-    /* Keep the original click target for the native toolbar. Collapse its tooltip
-       wrapper too, so the remaining search control occupies a single circle. */
-    [data-app-shell] [data-leading-chrome] \#(sidebarToggle),
-    [data-app-shell] [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child) {
-        display: none !important;
-    }
     [data-app-shell] [data-leading-chrome]:has(button[aria-keyshortcuts~="Meta+K"]),
     #app-sidebar header button[data-icon-button],
     #app-sidebar button[aria-keyshortcuts="Meta+J"],
@@ -213,7 +245,7 @@ enum WebAppearance {
     #app-sidebar header button[data-icon-button]:hover {
         background-color: light-dark(#ffffffdf, #ffffff38) !important;
     }
-    #app-sidebar button:is([draggable], [data-project-row]):is([aria-current="page"], [aria-current="true"], [data-selected="true"]),
+    #app-sidebar button:is([draggable], [data-project-row]):is([aria-current="page"], [aria-current="true"], [data-selected="true"]):not(div:has(> [aria-haspopup="menu"][aria-expanded="true"]) > button),
     #app-sidebar [data-scroll-fade-viewport] div:has(> button:is([draggable], [data-project-row])):has([aria-haspopup="menu"][aria-expanded="true"]) {
         background-color: color-mix(in srgb, var(--riai-accent) 18%, transparent) !important;
         box-shadow: inset 0 1px 1px light-dark(#ffffff8c, #ffffff26);
@@ -262,11 +294,14 @@ enum WebAppearance {
     private static func sidebarStyle(for service: AIService) -> String {
         if service == .grok { return grokSidebar }
         let selector = sidebarSelector(for: service)
+        let shell = ":is(\(selector)):not(:is(\(selector)) :is(\(selector)))"
         return #"""
         :root { accent-color: var(--riai-accent); }
         :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
         :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
-        :is(\#(selector)) {
+        /* A sidebar often contains another matching nav. Paint one shell.
+           Leave composite rows, menu triggers and selection to the site. */
+        \#(shell) {
             background: linear-gradient(135deg, light-dark(#ffffff8c, #ffffff10), transparent 28%),
                 linear-gradient(165deg, color-mix(in srgb, var(--riai-accent) 9%, transparent), transparent 48%),
                 light-dark(rgb(235 236 241 / 94%), rgb(40 40 46 / 96%)) !important;
@@ -278,28 +313,19 @@ enum WebAppearance {
             background-color: transparent !important;
             scrollbar-width: thin;
         }
+        /* Compact drawers cover text. Keep the tint, block the glyphs behind it. */
+        @media (max-width: 767px) {
+            \#(shell) { background-color: light-dark(#ebecf1, #28282e) !important; }
+        }
         @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-            :is(\#(selector)) { background: light-dark(#f4f4f7, #242427) !important; }
-        }
-        \#(service == .chatGPT ? "" : sidebarItems(selector))
-        """#
-    }
-
-    // ChatGPT paints the entire history row, including its pin and overflow
-    // controls. Keep its own hover and selected states on composite controls.
-    private static func sidebarItems(_ selector: String) -> String {
-        #"""
-        :is(\#(selector)) :is(a, button, [role="button"]) {
-            border-radius: 12px !important;
-        }
-        :is(\#(selector)) :is(a, button, [role="button"]):hover {
-            background-color: var(--riai-hover) !important;
-        }
-        :is(\#(selector)) :is([aria-current="page"], [aria-selected="true"], [data-active="true"]) {
-            background-color: color-mix(in srgb, var(--riai-accent) 18%, transparent) !important;
+            \#(shell) { background: light-dark(#f4f4f7, #242427) !important; }
         }
         @media (prefers-reduced-motion: no-preference) {
-            :where(\#(selector)) :where(a, button) { transition: background-color 105ms ease-out; }
+            /* Zero specificity preserves site transitions and drag overrides. */
+            :where([data-riai-toggling]) :where(\#(selector)) {
+                transition: transform 210ms ease-out, translate 210ms ease-out,
+                    width 210ms ease-out, margin-inline-start 210ms ease-out;
+            }
         }
         """#
     }
@@ -391,34 +417,52 @@ enum WebAppearance {
         getComputedStyle(button).visibility === 'visible';
     """#
 
+    private static let sidebarClick = #"""
+    // Look through our display override without yielding a frame. Website
+    // rules still determine which of its desktop/mobile buttons is usable.
+    const measureControls = read => {
+        const sheet = document.getElementById('riai-sidebar-controls')?.sheet;
+        if (!sheet || sheet.disabled) return read();
+        sheet.disabled = true;
+        try { return read(); } finally { sheet.disabled = false; }
+    };
+    const clickSidebar = button => {
+        const root = document.documentElement;
+        clearTimeout(globalThis.riaiMotionTimer);
+        root.setAttribute('data-riai-toggling','');
+        globalThis.riaiMotionTimer = setTimeout(() => root.removeAttribute('data-riai-toggling'), 380);
+        button.click();
+    };
+    """#
+
     // Desktop rails and narrow drawers can both be mounted. Choose the visible
     // control on demand. A static desktop rail can also be folded with CSS.
-    static func toggle(for service: AIService) -> String {
-        let controls: String
+    private static func controlSelector(for service: AIService) -> String {
         switch service {
-        case .grok: return grokToggle
+        case .grok:
+            return #"[data-leading-chrome] \#(sidebarToggle), button[aria-controls="app-sidebar"], button[aria-expanded]:has(use[href$="-layout-sidebar-left"])"#
         case .chatGPT:
-            controls = #"[aria-controls~="ds-sidebar"], [aria-controls~="stage-slideover-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="open-sidebar-button"], [data-testid="close-sidebar-button"]"#
+            return #"[aria-controls~="ds-sidebar"], [aria-controls~="stage-slideover-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="open-sidebar-button"], [data-testid="close-sidebar-button"]"#
         case .gemini:
-            controls = #"[data-test-id="side-nav-menu-button"], [data-test-id="side-nav-toggle-button"], [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-close-button"], [data-test-id="main-menu-button"]"#
+            return #"[data-test-id="side-nav-menu-button"], [data-test-id="side-nav-toggle-button"], [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-close-button"], [data-test-id="main-menu-button"]"#
         case .claude:
-            controls = #"[data-testid="sidebar-toggle"], [data-testid="toggle-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="close-sidebar"], [data-testid="open-sidebar"]"#
+            return #"[data-testid="sidebar-toggle"], [data-testid="toggle-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="close-sidebar"], [data-testid="open-sidebar"]"#
         }
+    }
+
+    static func toggle(for service: AIService) -> String {
+        if service == .grok { return grokToggle }
+        let controls = controlSelector(for: service)
         return #"""
         if (!(\#(pageCheck(service)))) return false;
+        \#(sidebarClick)
         const panel = ':is(\#(sidebarSelector(for: service)))';
         const request = globalThis.riaiSidebarRequest = Symbol();
         if (globalThis.riaiCloseDrawer) {
-            globalThis.riaiCloseDrawer();
+            globalThis.riaiCloseDrawer(false, true);
             return true;
         }
-        const previous = document.getElementById('riai-fold-style');
-        if (previous) {
-            const folded = document.querySelector('[data-riai-fold]');
-            folded?.removeAttribute('data-riai-fold');
-            previous.remove();
-            if (folded && innerWidth >= 768) return true;
-        }
+        if (globalThis.riaiRestoreRail?.()) return true;
         const buttons = 'button, [role="button"]';
         const visible = el => {
             if (!el || el.matches(':disabled,[aria-disabled=true]') ||
@@ -436,7 +480,7 @@ enum WebAppearance {
             /^(?:abrir|cerrar|alternar) (?:la )?barra lateral$/i, /^(?:öppna|stäng|visa|dölj) sidofält(?:et)?$/i,
             /^(?:άνοιγμα|κλείσιμο) πλαϊνής (?:στήλης|γραμμής)$/i
         ];
-        const findControl = () => {
+        const findControl = () => measureControls(() => {
             let opener;
             for (const el of document.querySelectorAll('\#(controls)')) {
                 const button = el.matches(buttons) ? el : el.querySelector(buttons);
@@ -455,7 +499,7 @@ enum WebAppearance {
                 opener ??= button;
             }
             return opener;
-        };
+        });
         // Only wait after a user action. A later click or navigation cancels
         // the delayed request, so it cannot toggle the next conversation.
         const page = location.href;
@@ -470,7 +514,7 @@ enum WebAppearance {
             }
         }
         if (button) {
-            button.click();
+            clickSidebar(button);
             return true;
         }
 
@@ -486,49 +530,118 @@ enum WebAppearance {
         const parent = rail.parentElement;
         if (parent && parent.matches('div') && !parent.querySelector('main,[role=main]') &&
             Math.abs(parent.offsetWidth - rail.offsetWidth) <= 2) rail = parent;
+        const width = rail.offsetWidth;
+        const floating = ['absolute','fixed'].includes(getComputedStyle(rail).position);
+        // ChatGPT's desktop shell offsets its header, main and fixed composer
+        // independently. Only lift offsets that actually match the left rail.
+        const content = [...document.querySelectorAll('main,[role=main],header,footer')].filter(el => {
+            if (rail.contains(el)) return false;
+            const rect = el.getBoundingClientRect(), s = getComputedStyle(el);
+            return Math.abs(rect.left - width) < 2 && Math.abs(rect.right - innerWidth) < 24 &&
+                (Math.abs(parseFloat(s.marginInlineStart) - width) < 2 ||
+                 (s.position === 'fixed' && Math.abs(parseFloat(s.left) - width) < 2));
+        });
+        const desktop = matchMedia('(min-width:768px)');
         const css = document.createElement('style');
         css.id = 'riai-fold-style';
         css.textContent = `@media (min-width:768px) {
-            [data-riai-fold] { display:none !important; }
-            [data-riai-fold] + :is(bard-sidenav-content,mat-sidenav-content,mat-drawer-content) {
-                margin-inline-start:0 !important; width:100% !important;
+            [data-riai-fold="closed"] {
+                ${floating ? 'translate:-100% 0' : 'margin-inline-start:-' + width + 'px'} !important;
+                pointer-events:none !important; visibility:hidden !important;
+            }
+            [data-riai-fold-content="closed"] {
+                margin-inline-start:0 !important; left:0 !important; inline-size:100% !important;
+            }
+            @media (prefers-reduced-motion:no-preference) {
+                [data-riai-fold], [data-riai-fold-content] {
+                    transition: translate 210ms, margin-inline-start 210ms, left 210ms, inline-size 210ms, visibility 210ms !important;
+                    transition-timing-function:cubic-bezier(.22,.72,.24,1) !important;
+                }
             }
         }`;
-        rail.setAttribute('data-riai-fold', '');
+        const state = value => {
+            rail.setAttribute('data-riai-fold', value);
+            for (const el of content) el.setAttribute('data-riai-fold-content', value);
+        };
+        let timer;
+        const reset = () => {
+            clearTimeout(timer);
+            rail.removeAttribute('data-riai-fold');
+            for (const el of content) el.removeAttribute('data-riai-fold-content');
+            css.remove();
+            desktop.removeEventListener('change', reset);
+            delete globalThis.riaiRestoreRail;
+        };
+        globalThis.riaiRestoreRail = immediate => {
+            if (immediate || !rail.isConnected || !desktop.matches) { reset(); return false; }
+            clearTimeout(timer);
+            if (rail.dataset.riaiFold === 'closed') {
+                state('open');
+                timer = setTimeout(reset, 250);
+            } else { state('closed'); }
+            return true;
+        };
+        desktop.addEventListener('change', reset);
         (document.head || document.documentElement).append(css);
+        state('closed');
         return true;
         """#
     }
 
     // ChatGPT's lightweight shell can render active navigation links in an
-    // offscreen drawer while leaving the header button disabled. Only adjust
-    // that drawer's transform until the website takes over.
+    // offscreen drawer while leaving the header button disabled. Dismiss
+    // the temporary drawer when the website takes ownership or the size changes.
     private static let compactChatSidebar = #"""
     if (!button && innerWidth < 768 && !document.querySelector('[aria-modal=true],dialog[open]')) {
         const opener = document.querySelector('header button[aria-controls~="ds-sidebar"]:disabled');
         const drawer = document.querySelector('aside#ds-sidebar');
-        if (opener && drawer && opener.getBoundingClientRect().width > 0 &&
-            !drawer.closest('[hidden],[inert],[aria-hidden=true]') && drawer.querySelector('a[href]') &&
+        if (opener && drawer && measureControls(() => opener.getBoundingClientRect().width > 0) &&
+            !drawer.closest('[hidden],[aria-hidden=true]') && !drawer.parentElement.closest('[inert]') &&
+            drawer.querySelector('a[href]:not([aria-disabled=true])') &&
             getComputedStyle(drawer).position === 'fixed' && drawer.getBoundingClientRect().right <= 1 &&
             drawer.offsetWidth > 0 && drawer.offsetHeight > innerHeight * 0.6) {
             const style = document.createElement('style');
-            style.textContent = '@media(max-width:767px){aside#ds-sidebar:not([inert]){transform:none!important}}';
+            style.textContent = `@media(max-width:767px) {
+                aside#ds-sidebar[data-riai-drawer="open"]:not([inert]) {transform:none!important}
+                @media(prefers-reduced-motion:no-preference) {
+                    aside#ds-sidebar[data-riai-drawer] {transition:transform 210ms cubic-bezier(.22,.72,.24,1)!important}
+                }
+            }`;
+            // The lightweight shell can leave its closed, offscreen nav inert.
+            // Restore that state on dismissal until the site takes ownership.
+            const wasInert = drawer.inert;
+            if (wasInert) drawer.inert = false;
+            drawer.setAttribute('data-riai-drawer','open');
             (document.head || document.documentElement).append(style);
             const controller = new AbortController();
             const options = {capture:true, signal:controller.signal};
-            const close = globalThis.riaiCloseDrawer = () => {
-                style.remove();
+            let timer;
+            const reset = () => {
+                clearTimeout(timer);
                 observer.disconnect();
+                if (wasInert && opener.disabled) drawer.inert = true;
+                drawer.removeAttribute('data-riai-drawer');
+                style.remove();
                 controller.abort();
                 delete globalThis.riaiCloseDrawer;
             };
-            const observer = new MutationObserver(close);
+            const close = globalThis.riaiCloseDrawer = (immediate, toggle) => {
+                if (immediate) { reset(); return; }
+                if (drawer.dataset.riaiDrawer !== 'open') {
+                    if (toggle) { clearTimeout(timer); drawer.setAttribute('data-riai-drawer','open'); }
+                    return;
+                }
+                drawer.setAttribute('data-riai-drawer','closed');
+                timer = setTimeout(reset, 250);
+            };
+            const observer = new MutationObserver(reset);
             observer.observe(opener, {attributes:true, attributeFilter:['disabled']});
             observer.observe(drawer, {attributes:true, attributeFilter:['inert','aria-hidden']});
             matchMedia('(min-width:768px)').addEventListener('change', close, options);
             document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); }, options);
             document.addEventListener('click', e => {
-                if (!drawer.contains(e.target) || e.target.closest('a[href]')) close();
+                if (!drawer.contains(e.target)) close();
+                else if (e.target.closest('a[href]')) reset();
             }, options);
             return true;
         }
@@ -537,16 +650,13 @@ enum WebAppearance {
 
     private static let grokToggle = shellControl + #"""
 
-    const primary = chrome?.querySelector('\#(sidebarToggle)');
-    if (primary && enabled(primary) &&
-        (document.getElementById('riai-glass-style')?.media === 'all' || available(primary))) {
-        primary.click();
-        return;
-    }
-    const fallback = shell.querySelectorAll(
-        'button[aria-controls="app-sidebar"],button[aria-expanded]:has(use[href$="-layout-sidebar-left"])'
-    );
-    [...fallback].find(available)?.click();
+    \#(sidebarClick)
+    const button = measureControls(() => {
+        const primary = chrome?.querySelector('\#(sidebarToggle)');
+        if (primary && available(primary)) return primary;
+        return [...shell.querySelectorAll('\#(controlSelector(for: .grok))')].find(available);
+    });
+    if (button) clickSidebar(button);
     """#
 
     static let search = shellControl + #"""

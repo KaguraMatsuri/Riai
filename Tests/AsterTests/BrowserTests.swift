@@ -128,7 +128,7 @@ struct BrowserTests {
 
         session.usesGlassStyle = false
         #expect(!BrowserSession(dataStore: .nonPersistent(), defaults: defaults).usesGlassStyle)
-        #expect(((try await view.evaluateJavaScript(webToggleWidth)) as? Double ?? 0) > 0)
+        #expect((try await view.evaluateJavaScript(webToggleWidth)) as? Int == 0)
         #expect((try await view.evaluateJavaScript(sidebarStyle)) as? String == "rgb(255, 0, 0)")
         #expect((try await view.evaluateJavaScript("getComputedStyle(window.initialSidebar, '::before').content")) as? String == "none")
         session.usesGlassStyle = true

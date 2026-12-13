@@ -385,11 +385,18 @@ extension WorkspaceTests {
                 <title>Ready</title>
                 <button hidden \(control) onclick="document.title='Hidden'"></button>
                 <button aria-controls="composer" aria-expanded="true" onclick="document.title='Composer'">Other</button>
+                <button aria-label="Search" id="search">Search</button>
+                <button aria-label="Open right panel" id="right">Right</button>
                 <header data-app-shell><div data-leading-chrome>
                 <button \(control) onclick="document.title=document.title==='Ready'?'Toggled':'Ready'">Toggle</button>
                 </div></header>
                 """, baseURL: site.home)
             try await wait { pane.canToggleSidebar && web.title == "Ready" && !web.isLoading }
+            let visibility = try await web.evaluateJavaScript("""
+                document.querySelector('header button').offsetWidth === 0 &&
+                ['search','right'].every(id=>document.getElementById(id).offsetWidth > 0)
+                """)
+            #expect(visibility as? Bool == true, "Unexpected sidebar controls in \(site.rawValue)")
         }
         for site in model.order {
             let pane = model.session(site)
@@ -397,6 +404,8 @@ extension WorkspaceTests {
             try await wait { pane.view?.title == "Toggled" }
             #expect(model.order.filter { $0 != site }.allSatisfy { model.session($0).view?.title == "Ready" })
             pane.usesGlassStyle = false
+            let width = try await pane.view?.evaluateJavaScript("document.querySelector('header button').offsetWidth")
+            #expect(width as? Int == 0)
             pane.toggleSidebar()
             try await wait { pane.view?.title == "Ready" }
         }
@@ -406,6 +415,7 @@ extension WorkspaceTests {
             document.querySelector('header').innerHTML = '<button aria-label="Close sidebar">Close</button>';
             document.querySelector('header button').onclick = () => document.title = 'Replaced'; void 0
             """)
+        #expect((try await web.evaluateJavaScript("document.querySelector('header button').offsetWidth")) as? Int == 0)
         claude.toggleSidebar()
         try await wait { web.title == "Replaced" }
         let chat = model.session(.chatGPT)
@@ -458,7 +468,9 @@ extension WorkspaceTests {
             let parent = try #require(host.superview)
             let button = try #require(host.hitTest(parent.convert(point, from: nil)) as? NSButton)
             #expect(button.title == service.rawValue)
-            #expect(button.sendAction(button.action!, to: button.target))
+            try mouse(.leftMouseDown, at: point, in: window)
+            #expect(model.visible == [service])
+            try mouse(.leftMouseUp, at: point, in: window)
             try await Task.sleep(for: .milliseconds(45))
             #expect(model.visible == [service])
         }
@@ -530,6 +542,34 @@ extension WorkspaceTests {
 }
 
 extension WorkspaceTests {
+    // Offscreen WebKit suspends its display clock. Seek the actual transition
+    // and finish it explicitly so both intermediate and final geometry are tested.
+    private func sampleSlide(_ web: WKWebView, edge: String, from: Int, to: Int) async throws {
+        let half = try await web.evaluateJavaScript("""
+            (() => {
+                const nodes = document.querySelectorAll('[data-riai-fold],[data-riai-fold-content],[data-riai-drawer]');
+                for (const node of nodes) {
+                    node.getBoundingClientRect();
+                    for (const a of node.getAnimations()) {
+                        if (!(a instanceof CSSTransition)) continue;
+                        a.pause();
+                        a.currentTime = a.effect.getTiming().duration / 2;
+                    }
+                }
+                return [\(edge), matchMedia('(prefers-reduced-motion:reduce)').matches ? 1 : 0];
+            })()
+            """) as? [Double]
+        let values = try #require(half)
+        if values[1] == 0 {
+            #expect(values[0] > Double(min(from, to)) && values[0] < Double(max(from, to)))
+        }
+        let final = try await web.evaluateJavaScript("""
+            document.getAnimations().forEach(a => { if(a instanceof CSSTransition) a.finish() });
+            \(edge)
+            """) as? Int
+        #expect(final == to)
+    }
+
     @Test func staticSidebarFoldsAndReturnsWithoutReplacingContent() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
@@ -550,9 +590,9 @@ extension WorkspaceTests {
         let width = "document.querySelector('main').offsetWidth"
         #expect((try await web.evaluateJavaScript(width)) as? Int == 960)
         pane.toggleSidebar()
-        #expect((try await web.evaluateJavaScript(width)) as? Int == 1240)
+        try await sampleSlide(web, edge: width, from: 960, to: 1240)
         pane.toggleSidebar()
-        #expect((try await web.evaluateJavaScript(width)) as? Int == 960)
+        try await sampleSlide(web, edge: width, from: 1240, to: 960)
         #expect((try await web.evaluateJavaScript("window.rail === document.querySelector('bard-sidenav')")) as? Bool == true)
         #expect((try await web.evaluateJavaScript("document.querySelector('textarea').value")) as? String == "My draft")
     }
@@ -579,12 +619,12 @@ extension WorkspaceTests {
         let edge = "document.querySelector('aside').getBoundingClientRect().right"
         #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
         pane.toggleSidebar()
-        #expect((try await web.evaluateJavaScript(edge)) as? Int == 300)
+        try await sampleSlide(web, edge: edge, from: 0, to: 300)
         #expect((try await web.evaluateJavaScript("document.querySelector('button').disabled")) as? Bool == true)
         _ = try await web.evaluateJavaScript("document.querySelector('main').click()")
-        #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
+        try await sampleSlide(web, edge: edge, from: 300, to: 0)
         pane.toggleSidebar()
-        #expect((try await web.evaluateJavaScript(edge)) as? Int == 300)
+        try await sampleSlide(web, edge: edge, from: 0, to: 300)
         _ = try await web.evaluateJavaScript("document.querySelector('button').disabled = false")
         #expect((try await web.evaluateJavaScript(edge)) as? Int == 0)
         pane.toggleSidebar()
@@ -620,6 +660,9 @@ extension WorkspaceTests {
             guard let x = indicator.layer?.presentation()?.frame.minX else { return false }
             return x > frames[0].minX && x < frames[3].minX
         }
+        let glint = try #require(indicator.layer?.sublayers?.first as? CAGradientLayer)
+        #expect(glint.animation(forKey: "opacity") != nil)
+        #expect(indicator.layer?.animation(forKey: "bounds.size.width") != nil)
         // Reverse before the first transition finishes.
         strip.update(selected: .chatGPT, enabled: true, reduceMotion: false, reduceTransparency: false)
         try await wait(for: 1) {
@@ -654,6 +697,8 @@ extension WorkspaceTests {
         }
         strip.update(selected: .gemini, enabled: true, reduceMotion: true, reduceTransparency: true)
         #expect(indicator.frame == frames[2])
+        #expect(glint.animationKeys()?.isEmpty ?? true)
+        #expect(indicator.layer?.animationKeys()?.isEmpty ?? true)
     }
 }
 
@@ -770,6 +815,7 @@ extension WorkspaceTests {
             _ = try await web.evaluateJavaScript("document.querySelector('textarea').value = '\(site.rawValue)'")
         }
 
+        let container = try #require(model.active.view?.superview)
         var detachments = 0
         var durations: [Double] = []
         for _ in 0..<5 {
@@ -788,6 +834,10 @@ extension WorkspaceTests {
                 durations.append((CACurrentMediaTime() - start) * 1000)
                 if previous.window == nil { detachments += 1 }
                 #expect(model.active.view === next)
+                #expect(next.superview === container)
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    #expect(container.layer?.animation(forKey: "pageChange") != nil)
+                }
                 #expect(pages.values.filter { $0.window === window && !$0.isHiddenOrHasHiddenAncestor } == [next])
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -822,5 +872,65 @@ extension WorkspaceTests {
             let value = try await web.evaluateJavaScript("document.querySelector('textarea').value")
             #expect(value as? String == site.rawValue)
         }
+    }
+}
+
+extension WorkspaceTests {
+    @Test func oneSurfacePerSidebarAndOneHighlightPerHistoryRow() async throws {
+        _ = NSApplication.shared
+        for service in [AIService.claude, .chatGPT, .gemini] {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: service, enabled: true, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 570, height: 430), configuration: config)
+            web.loadHTMLString("""
+                <title>History</title>
+                <aside id="ds-sidebar" data-testid="menu-sidebar" data-test-id="side-nav">
+                  <nav><div style="background:rgb(221,221,221)">
+                    <a href="/chat/demo" aria-current="page" style="background:transparent">Title</a>
+                    <button onclick="document.title='Opened'">More</button>
+                  </div></nav>
+                </aside>
+                """, baseURL: service.home)
+            try await wait { web.title == "History" && !web.isLoading }
+            let ok = try await web.evaluateJavaScript("""
+                (() => {
+                    const css = s => getComputedStyle(document.querySelector(s));
+                    document.querySelector('button').click();
+                    return css('aside').backgroundImage !== 'none' &&
+                        css('nav').backgroundImage === 'none' && css('nav').boxShadow === 'none' &&
+                        css('div').backgroundColor === 'rgb(221, 221, 221)' &&
+                        css('a').backgroundColor === 'rgba(0, 0, 0, 0)' &&
+                        !css('aside').backgroundColor.includes('rgba');
+                })()
+                """)
+            #expect(ok as? Bool == true, "Nested glass or highlight on \(service.rawValue)")
+            try await wait { web.title == "Opened" }
+        }
+    }
+
+    @Test func fixedComposerFollowsTheDesktopSidebar() async throws {
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 1240, height: 740)
+        web.loadHTMLString("""
+            <title>Desktop</title><style>
+            body{margin:0}aside{position:fixed;left:0;top:0;width:260px;height:100vh}
+            main,header{margin-left:260px;width:980px} footer{position:fixed;left:260px;width:980px;bottom:0}
+            </style><aside id="ds-sidebar">History</aside>
+            <header>Title</header><main>Page</main><footer><textarea>Draft</textarea></footer>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Desktop" }
+        let x = "document.querySelector('footer').getBoundingClientRect().left"
+        pane.toggleSidebar()
+        try await sampleSlide(web, edge: x, from: 260, to: 0)
+        let widths = try await web.evaluateJavaScript("[...document.querySelectorAll('main,header,footer')].map(e=>e.offsetWidth)")
+        #expect(widths as? [Int] == [1240, 1240, 1240])
+        pane.toggleSidebar()
+        try await sampleSlide(web, edge: x, from: 0, to: 260)
     }
 }

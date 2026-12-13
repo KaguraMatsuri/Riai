@@ -193,18 +193,21 @@ struct Workspace: View {
 struct PageContent: View {
     let model: WorkspaceModel
     let session: BrowserSession
-    let hidden: Bool
+    let single: Bool
 
     var body: some View {
         let language = session.language
         ZStack {
             Color(nsColor: .textBackgroundColor)
-            if let view = session.view {
-                BrowserSurface(view: view, model: model, service: session.service, hidden: hidden)
-                    .id(ObjectIdentifier(view))
+            if !model.clearing {
+                BrowserSurface(view: session.view, model: model, service: session.service, single: single)
             }
             if session.view == nil {
                 ProgressView(language.text(session.clearing ? .clearingSiteData : .opening))
+                    .task(id: session.service) {
+                        guard !Task.isCancelled, !model.clearing, model.visible.contains(session.service) else { return }
+                        session.start()
+                    }
             }
             if let host = session.blockedLoginHost {
                 ContentUnavailableView {
@@ -232,9 +235,6 @@ struct PageContent: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             TransferStatus(files: session.files, language: language)
         }
-        .task {
-            if !hidden && !model.clearing { session.start() }
-        }
     }
 }
 
@@ -259,43 +259,67 @@ private struct PageTitle: View {
 }
 
 private struct BrowserSurface: NSViewRepresentable {
-    let view: WKWebView
+    let view: WKWebView?
     let model: WorkspaceModel
     let service: AIService
-    let hidden: Bool
+    let single: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // Resizing the window should only trigger responsive layout on visible
-    // pages. Catch a background page up once when it returns to the front.
+    // Only one SwiftUI surface and one layout pass on a direct switch. WebKit
+    // retains its backing layers and history. Inactive pages stay hidden and
+    // only adopt a new window size when they become active.
     final class Host: NSView {
-        let page: WKWebView
-
-        init(_ page: WKWebView) {
-            self.page = page
-            super.init(frame: .zero)
-            addSubview(page)
-        }
-
-        required init?(coder: NSCoder) { nil }
+        var active: WKWebView?
+        var service: AIService?
 
         override func resizeSubviews(withOldSize oldSize: NSSize) {
-            if !page.isHidden { page.frame = bounds }
+            if let active, active.frame != bounds { active.frame = bounds }
+        }
+
+        func show(_ page: WKWebView?, service next: AIService, animate: Bool) {
+            let previous = service
+            let warm = page?.superview === self
+            layer?.removeAnimation(forKey: "pageChange")
+            if let page {
+                if !warm { addSubview(page) }
+                if !bounds.isEmpty && page.frame != bounds { page.frame = bounds }
+                page.isHidden = false
+            }
+            active?.isHidden = true
+            active = page
+            service = next
+            guard warm, animate, let previous, previous != next, window != nil else { return }
+            let order = AIService.allCases
+            guard let start = order.firstIndex(of: previous), let end = order.firstIndex(of: next) else { return }
+            let direction = start < end ? 1.0 : -1.0
+            let slide = CABasicAnimation(keyPath: "transform.translation.x")
+            slide.fromValue = direction * 9
+            slide.toValue = 0
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.86
+            fade.toValue = 1
+            let transition = CAAnimationGroup()
+            transition.duration = 0.16
+            slide.duration = transition.duration
+            fade.duration = transition.duration
+            transition.animations = [slide, fade]
+            transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.3, 1)
+            layer?.add(transition, forKey: "pageChange")
         }
     }
 
     func makeNSView(context: Context) -> Host {
-        Host(view)
+        let host = Host(frame: .zero)
+        host.wantsLayer = true
+        return host
     }
 
     func updateNSView(_ host: Host, context: Context) {
-        let coordinator = context.coordinator
-        guard coordinator.hidden != hidden else { return }
-        coordinator.hidden = hidden
-        // Tell WebKit the page is inactive so its scheduling policy takes effect.
-        view.isHidden = hidden
-        if hidden { coordinator.stop(); return }
-        if !host.bounds.isEmpty && view.frame != host.bounds { view.frame = host.bounds }
-        coordinator.observe(view, model: model, service: service)
-        // Wait for AppKit to finish attaching or unhiding the selected page.
+        guard host.active !== view else { return }
+        host.show(view, service: service, animate: single && !reduceMotion)
+        if !single { context.coordinator.stop() }
+        guard let view else { return }
+        if !single { context.coordinator.observe(view, model: model, service: service) }
         DispatchQueue.main.async { [weak model, weak view] in
             guard let model, model.selected == service, let view, model.active.view === view else { return }
             model.active.focus()
@@ -306,7 +330,6 @@ private struct BrowserSurface: NSViewRepresentable {
 
     // Observe the native click without adding a transparent view over WebKit.
     @MainActor final class Coordinator {
-        var hidden: Bool?
         private var monitor: Any?
         func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {

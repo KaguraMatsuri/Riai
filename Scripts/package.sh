@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' Packaging/Info.plist)
-mkdir -p dist
+mkdir -p .build dist
 stage=$(mktemp -d "$PWD/.build/$app_name.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/image/$app_name.app"

@@ -107,8 +107,10 @@ struct Workspace: View {
     private var session: BrowserSession { model.active }
     @Environment(\.colorScheme) private var colorScheme
 
+    @ViewState private var compactPicker = false
+
     private var servicePicker: some View {
-        ServiceSwitcher(model: model)
+        ServiceSwitcher(model: model, compact: compactPicker)
             .fixedSize()
             .contextMenu {
                 Button(session.language.text(.signIn)) { session.restartSignIn() }
@@ -121,6 +123,7 @@ struct Workspace: View {
     var body: some View {
         let language = session.language
         PaneGrid(model: model)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 1000 } action: { compactPicker = $0 }
         .toolbar {
             // A fixed toolbar spacer can collapse in narrow windows. Give the
             // picker its own material and keep the gap inside its item.

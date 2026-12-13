@@ -1080,3 +1080,64 @@ extension WorkspaceTests {
         }
     }
 }
+
+extension WorkspaceTests {
+    @Test func compactPickerKeepsVisibleMarksAndAccessibleNames() async throws {
+        _ = NSApplication.shared
+        let strip = ServiceSwitcher.Strip()
+        strip.frame.size = strip.intrinsicContentSize
+        let window = NSPanel(contentRect: strip.bounds, styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.contentView = strip
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.orderFront(nil)
+        let services = AIService.allCases
+        let buttons = strip.subviews.compactMap { $0 as? NSButton }
+        let indicator = try #require(strip.subviews.first)
+        var choices: [AIService] = []
+        strip.onSelect = { choices.append($0) }
+        func resize(compact: Bool) {
+            strip.update(selected: .chatGPT, enabled: true, reduceMotion: true,
+                         reduceTransparency: false, compact: compact)
+            window.setContentSize(strip.intrinsicContentSize)
+            strip.layoutSubtreeIfNeeded()
+        }
+        resize(compact: false)
+        let wide = strip.intrinsicContentSize
+        let originalFrames = buttons.map(\.frame)
+        try #require(buttons.count == services.count)
+        resize(compact: true)
+        #expect(strip.intrinsicContentSize.width < wide.width)
+        #expect(Set(buttons.map { $0.frame.width }).count == 1)
+        for (index, button) in buttons.enumerated() {
+            #expect(button.title.isEmpty && button.imagePosition == .imageOnly)
+            #expect(button.accessibilityLabel() == services[index].rawValue)
+            #expect(button.toolTip?.contains("⌘" + String(index + 1)) == true)
+            let mark = try #require(button.image)
+            let data = try #require(mark.tiffRepresentation)
+            let bitmap = try #require(NSBitmapImageRep(data: data))
+            // A valid NSImage can still be nearly blank if an SVG path fails to parse.
+            var ink = 0
+            for x in 0..<bitmap.pixelsWide {
+                for y in 0..<bitmap.pixelsHigh {
+                    if (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.25 { ink += 1 }
+                }
+            }
+            #expect(ink > bitmap.pixelsWide * bitmap.pixelsHigh / 10, "Missing mark for \(services[index])")
+        }
+        let points = buttons.map { $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }
+        try mouse(.leftMouseDown, at: points[1], in: window)
+        try mouse(.leftMouseDragged, at: points[3], in: window)
+        try mouse(.leftMouseUp, at: points[3], in: window)
+        #expect(choices == [.claude] && indicator.frame == buttons[3].frame)
+        try mouse(.leftMouseDown, at: points[0], in: window)
+        resize(compact: false)
+        try mouse(.leftMouseUp, at: points[0], in: window)
+        #expect(choices == [.claude] && indicator.frame == buttons[1].frame)
+        #expect(buttons.map(\.frame) == originalFrames)
+        #expect(buttons.map(\.title) == services.map(\.rawValue))
+    }
+}

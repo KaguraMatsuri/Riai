@@ -31,6 +31,9 @@ plutil -lint "$app/Contents/Info.plist"
 for localization in Sources/Aster/Resources/*.lproj; do
     ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done
+for resource in Sources/Aster/Resources/Marks/*; do
+    install -m 644 "$resource" "$app/Contents/Resources/$(basename "$resource")"
+done
 icon_source="Packaging/$app_name.icon"
 swift Scripts/Icon.swift "$icon_source/Assets/Character.png" "$stage/$app_name.iconset"
 iconutil -c icns "$stage/$app_name.iconset" -o "$app/Contents/Resources/$app_name.icns"

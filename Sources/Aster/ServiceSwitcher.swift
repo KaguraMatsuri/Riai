@@ -2,15 +2,21 @@ import SwiftUI
 
 struct ServiceSwitcher: NSViewRepresentable {
     let model: WorkspaceModel
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeNSView(context: Context) -> Strip { Strip() }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Strip, context: Context) -> CGSize? {
+        Strip.size(compact: compact)
+    }
+
     func updateNSView(_ strip: Strip, context: Context) {
         strip.onSelect = { [weak model] service in model?.select(service) }
         strip.update(selected: model.selected, enabled: !model.clearing,
-                     reduceMotion: reduceMotion, reduceTransparency: reduceTransparency)
+                     reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
+                     compact: compact)
     }
 
     // Use AppKit's mouse capture. Only the final release changes the workspace.
@@ -34,13 +40,43 @@ struct ServiceSwitcher: NSViewRepresentable {
     // The glass moves behind a fixed row of controls. No text or hit target
     // belongs to the glass layer, including during an interrupted transition.
     final class Strip: NSView {
-        private final class Capsule: NSView {
-            override func makeBackingLayer() -> CALayer { CAGradientLayer() }
+        private static let height: CGFloat = 28
+        private static let gap: CGFloat = 2
+        private static let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        private static let widths = AIService.allCases.map {
+            ceil(($0.rawValue as NSString).size(withAttributes: [.font: font]).width) + 46
         }
 
-        private static let height: CGFloat = 26
-        private static let gap: CGFloat = 4
-        private let indicator = Capsule()
+        // Load the four bundled vector templates once. No site has to load
+        // before the picker can draw. SwiftPM and the packaged app differ.
+        private static let marks: [NSImage?] = {
+            let bundle = Bundle.main.url(forResource: "grok", withExtension: "svg") == nil
+                ? Bundle.module : Bundle.main
+            return AIService.allCases.map { service in
+                let name = service == .chatGPT ? "openai" : service.rawValue.lowercased()
+                guard let url = bundle.url(forResource: name, withExtension: "svg"),
+                      let image = NSImage(contentsOf: url) else { return nil }
+                image.size = NSSize(width: 16, height: 16)
+                image.isTemplate = true
+                return image
+            }
+        }()
+
+        private static let inlineMarks: [NSImage?] = marks.map { source in
+            guard let source else { return nil }
+            // Keep the icon optically separate from the label without adding
+            // spaces to its spoken title or changing its compact centering.
+            let image = NSImage(size: NSSize(width: 19, height: 16), flipped: false) { _ in
+                source.draw(in: NSRect(x: 0, y: 0, width: 16, height: 16))
+                return true
+            }
+            image.isTemplate = true
+            return image
+        }
+
+        private var compact = false
+        private var preview: Int?
+        private let indicator = NSView()
         private var buttons: [NSButton] = []
         private var selected: AIService?
         private var usesSolidFill: Bool?
@@ -58,11 +94,12 @@ struct ServiceSwitcher: NSViewRepresentable {
             // The picker already has its own glass. Keep the labels above
             // the animated tint and its raised rim.
             indicator.layer?.cornerRadius = Self.height / 2
-            indicator.layer?.masksToBounds = true
+            indicator.layer?.masksToBounds = false
             glint.startPoint = CGPoint(x: 0, y: 0.25)
             glint.endPoint = CGPoint(x: 1, y: 0.75)
-            glint.colors = [0, 0.42, 0].map { NSColor.white.withAlphaComponent($0).cgColor }
-            glint.bounds = NSRect(x: 0, y: 0, width: 36, height: Self.height)
+            glint.colors = [0, 0.28, 0].map { NSColor.white.withAlphaComponent($0).cgColor }
+            glint.bounds = NSRect(x: 0, y: 0, width: 28, height: Self.height)
+            glint.cornerRadius = Self.height / 2
             glint.opacity = 0
             indicator.layer?.addSublayer(glint)
             addSubview(indicator)
@@ -70,34 +107,71 @@ struct ServiceSwitcher: NSViewRepresentable {
             // The raised and resting states share the same layer, including
             // when a drag interrupts a click that is still animating.
             indicator.layer?.shadowColor = NSColor.black.cgColor
-            indicator.layer?.shadowOffset = CGSize(width: 0, height: -2)
-            indicator.layer?.shadowRadius = 3.5
             NotificationCenter.default.addObserver(self, selector: #selector(cancelPress),
                 name: NSApplication.didResignActiveNotification, object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(applyTint),
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshColors),
                 name: NSColor.systemColorsDidChangeNotification, object: nil)
-            let font = NSFont.systemFont(ofSize: 12, weight: .medium)
-            var x: CGFloat = 6
+
             for service in AIService.allCases {
                 let button = TabButton(title: service.rawValue, target: self, action: #selector(choose(_:)))
                 button.isBordered = false
-                button.font = font
-                button.contentTintColor = .labelColor
+                button.font = Self.font
+                button.imageScaling = .scaleNone
+                button.imageHugsTitle = true
+                button.setAccessibilityLabel(service.rawValue)
+                button.toolTip = service.rawValue + "  ⌘" + String(buttons.count + 1)
                 button.setButtonType(.momentaryChange)
                 button.wantsLayer = true
                 button.tag = buttons.count
-                let width = ceil((service.rawValue as NSString).size(withAttributes: [.font: font]).width) + 24
-                button.frame = NSRect(x: x, y: 4, width: width, height: Self.height)
                 addSubview(button)
                 buttons.append(button)
-                x += width + Self.gap
             }
+            arrangeButtons()
         }
 
         required init?(coder: NSCoder) { nil }
 
-        override var intrinsicContentSize: NSSize {
-            NSSize(width: (buttons.last?.frame.maxX ?? 0) + 6, height: Self.height + 8)
+        private static func width(at index: Int, compact: Bool) -> CGFloat {
+            compact ? 44 : widths[index]
+        }
+
+        static func size(compact: Bool) -> NSSize {
+            let width = widths.indices.reduce(CGFloat(0)) { $0 + Self.width(at: $1, compact: compact) + gap }
+            return NSSize(width: width - gap + 8, height: height + 6)
+        }
+
+        override var intrinsicContentSize: NSSize { Self.size(compact: compact) }
+
+        private func arrangeButtons() {
+            var x: CGFloat = 4
+            for button in buttons {
+                let width = Self.width(at: button.tag, compact: compact)
+                button.image = compact ? Self.marks[button.tag] : Self.inlineMarks[button.tag]
+                button.frame = NSRect(x: x, y: 3, width: width, height: Self.height)
+                x += width + Self.gap
+            }
+            if let preview { showSelection(preview, force: true) }
+            invalidateIntrinsicContentSize()
+        }
+
+        private func showSelection(_ index: Int, force: Bool = false) {
+            guard force || index != preview else { return }
+            preview = index
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                for button in buttons {
+                    let active = button.tag == index
+                    let service = AIService.allCases[button.tag]
+                    let name = compact && button.image != nil ? "" : service.rawValue
+                    let foreground = NSColor.labelColor.withAlphaComponent(active ? 1 : 0.75)
+                    button.contentTintColor = active ? .controlAccentColor : foreground
+                    button.attributedTitle = NSAttributedString(string: name, attributes: [
+                        .font: active ? NSFont.systemFont(ofSize: 12.5, weight: .semibold) : Self.font,
+                        .foregroundColor: foreground
+                    ])
+                    // Assigning an attributed title also resets AppKit's image position.
+                    button.imagePosition = name.isEmpty ? .imageOnly : .imageLeading
+                }
+            }
         }
 
         // Include the clear padding around the capsule in each hit target.
@@ -122,6 +196,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         fileprivate func begin(at index: Int, event: NSEvent) {
             cancelPress()
             press = (convert(event.locationInWindow, from: nil), index)
+            showSelection(index)
             applyTint()
             place(over: buttons[index].frame, animate: true)
             escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] key in
@@ -153,6 +228,7 @@ struct ServiceSwitcher: NSViewRepresentable {
                 rect.size.width = a.width + fraction * (b.width - a.width)
                 rect.origin.x = x - rect.width / 2
             }
+            showSelection(index)
             indicator.alphaValue = inRange ? 1 : 0.4
             place(over: rect, animate: false)
         }
@@ -169,6 +245,7 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         @objc private func cancelPress() {
             guard endTracking(), let selected, let index = AIService.allCases.firstIndex(of: selected) else { return }
+            showSelection(index)
             place(over: buttons[index].frame, animate: true)
         }
 
@@ -179,49 +256,46 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
+            refreshColors()
+        }
+
+        @objc private func refreshColors() {
+            if let preview { showSelection(preview, force: true) }
             applyTint()
         }
 
-        @objc private func applyTint() {
-            guard let solid = usesSolidFill, let layer = indicator.layer as? CAGradientLayer else { return }
+        private func applyTint() {
+            guard let solid = usesSolidFill, let layer = indicator.layer else { return }
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                let accent = NSColor.controlAccentColor
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                let base = dark ? NSColor(white: 0.22, alpha: 1) : NSColor.white
                 let lifted = press != nil
-                let tint = base.blended(withFraction: dark ? 0.34 : 0.24, of: accent) ?? base
-                layer.backgroundColor = (solid ? tint : accent.withAlphaComponent(lifted ? 0.13 : 0.22)).cgColor
-                layer.masksToBounds = !lifted
-                layer.shadowOpacity = lifted ? 0.18 : 0
-                layer.borderWidth = lifted ? 0.65 : 0.75
-                layer.borderColor = lifted ? NSColor.labelColor.withAlphaComponent(0.24).cgColor
-                                           : accent.withAlphaComponent(0.28).cgColor
-                if lifted && !solid {
-                    // A single curved reflection with a bright top edge and
-                    // a cool lower rim. The gradient resizes with the capsule.
-                    layer.startPoint = CGPoint(x: 0.5, y: 1)
-                    layer.endPoint = CGPoint(x: 0.5, y: 0)
-                    layer.locations = [0, 0.05, 0.21, 0.55, 0.86, 0.97, 1]
-                    layer.colors = [NSColor.white, base.withAlphaComponent(0.86),
-                        tint.withAlphaComponent(0.6), tint.withAlphaComponent(0.30),
-                        base.withAlphaComponent(0.44), NSColor.white.withAlphaComponent(0.62),
-                        NSColor.systemTeal.withAlphaComponent(0.4)].map { $0.cgColor }
-                } else {
-                    layer.colors = nil
-                }
+                let base = NSColor(white: dark ? (lifted ? 0.44 : 0.36) : 1, alpha: 1)
+                layer.backgroundColor = base.withAlphaComponent(solid ? 1 : lifted ? 0.64 : 0.86).cgColor
+                layer.borderWidth = solid ? 1 : 0.65
+                layer.borderColor = solid ? NSColor.secondaryLabelColor.cgColor
+                    : NSColor.white.withAlphaComponent(dark ? 0.24 : 0.95).cgColor
+                layer.shadowOpacity = lifted ? 0.27 : dark ? 0.22 : 0.16
+                layer.shadowRadius = lifted ? 5 : 2
+                layer.shadowOffset = CGSize(width: 0, height: lifted ? -2.5 : -0.75)
                 CATransaction.commit()
             }
         }
 
-        func update(selected service: AIService, enabled: Bool, reduceMotion: Bool, reduceTransparency: Bool) {
+        func update(selected service: AIService, enabled: Bool, reduceMotion: Bool, reduceTransparency: Bool, compact: Bool = false) {
             guard let index = AIService.allCases.firstIndex(of: service) else { return }
             if reduceMotion && !self.reduceMotion {
                 indicator.layer?.removeAllAnimations()
                 glint.removeAllAnimations()
             }
-            if !enabled || (press != nil && selected != service) { cancelPress() }
+            let resized = self.compact != compact
+            if !enabled || resized || (press != nil && selected != service) { cancelPress() }
+            if resized {
+                self.compact = compact
+                arrangeButtons()
+                place(over: buttons[index].frame, animate: false)
+            }
             self.reduceMotion = reduceMotion
             if usesSolidFill != reduceTransparency {
                 usesSolidFill = reduceTransparency
@@ -235,6 +309,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         private func move(to service: AIService, index: Int) {
             let animate = selected != nil
             selected = service
+            showSelection(index)
             for button in buttons { button.setAccessibilitySelected(button.tag == index) }
             place(over: buttons[index].frame, animate: animate)
         }
@@ -242,7 +317,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         private func place(over target: CGRect, animate: Bool) {
             guard let layer = indicator.layer else { return }
             let lifted = press != nil
-            let rect = lifted ? target.insetBy(dx: -1.5, dy: -3) : target
+            let rect = lifted ? target.insetBy(dx: -2, dy: -3) : target
             let from = layer.animation(forKey: "position.x") != nil
                 ? (layer.presentation()?.frame ?? indicator.frame) : indicator.frame
             CATransaction.begin()
@@ -284,9 +359,9 @@ struct ServiceSwitcher: NSViewRepresentable {
                 animateValues(layer, "cornerRadius", heights.map { $0 / 2 })
             }
             guard !lifted, usesSolidFill == false else { return }
-            let sweep: [CGFloat] = [-0.35, 0.2, 0.74, 1, 1.35]
+            let sweep: [CGFloat] = [0, 0.22, 0.72, 0.94, 1]
             let light = zip(sweep, widths).map { fraction, width in
-                (distance >= 0 ? fraction : 1 - fraction) * width
+                glint.bounds.midX + (distance >= 0 ? fraction : 1 - fraction) * (width - glint.bounds.width)
             }
             glint.position = CGPoint(x: 0, y: rect.height / 2)
             animateValues(glint, "position.x", light)

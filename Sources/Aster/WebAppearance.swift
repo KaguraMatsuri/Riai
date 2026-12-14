@@ -371,7 +371,13 @@ enum WebAppearance {
         if service == .grok { return grokSidebar }
         let selector = sidebarSelector(for: service)
         let shell = ":is(\(selector)):not(:is(\(selector)) :is(\(selector)))"
-        let desktop = service == .gemini ? "" : #"""
+        // Claude can scroll the shell itself. Its background stays on the
+        // viewport, while an absolute pseudo-element scrolls with the rows.
+        let desktopMaterial = service == .claude ? #"""
+        @media (min-width: 768px) {
+            :root \#(shell) { border-radius: 23px !important; }
+        }
+        """# : #"""
         @media (min-width: 768px) {
             :where(\#(shell)) { position: relative; }
             :root \#(shell) {
@@ -383,6 +389,9 @@ enum WebAppearance {
                 \#(glassPanel)
             }
         }
+        """#
+        let desktop = service == .gemini ? "" : #"""
+        \#(desktopMaterial)
         /* Only clear structural backing layers. A history row may use the same color token. */
         :root \#(shell) :is([data-sidebar="sidebar"], [data-slot="sidebar-inner"],
             [data-testid="sidebar-content"], [data-testid="sidebar-nav"]),
@@ -482,7 +491,8 @@ enum WebAppearance {
         case .claude:
             actions = #"""
             :is(aside,nav,[data-testid="menu-sidebar"],[data-testid="sidebar"])
-                :is(a[href="/new"]:not([aria-label*="Claude" i],[aria-label*="Home" i],
+                :is(a[href="/new"]:not(header *, [role="banner"] *, [data-header-wordmark],
+                     [aria-label*="Claude" i],[aria-label*="Home" i],
                      [data-testid*="logo" i],[data-testid*="wordmark" i],:has(svg:only-child,img:only-child)),
                      a[href="/search"], button[data-testid="new-chat"],
                      button[data-testid="user-menu-button"],button[data-testid="search-button"]),

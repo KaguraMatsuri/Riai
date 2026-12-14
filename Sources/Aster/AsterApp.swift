@@ -152,6 +152,13 @@ struct Workspace: View {
         PaneGrid(model: model)
         .onGeometryChange(for: Bool.self) { $0.size.width < 1000 } action: { compactPicker = $0 }
         .toolbar {
+            if model.visible.count == 1 {
+                ToolbarItem(placement: .navigation) {
+                    Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
+                        .help(language.text(.toggleSidebar) + "  ⌃⌘S")
+                        .disabled(!session.canToggleSidebar)
+                }
+            }
             // A fixed toolbar spacer can collapse in narrow windows. Give the
             // picker its own material and keep the gap inside its item.
             if #available(macOS 26, *) {
@@ -165,13 +172,6 @@ struct Workspace: View {
                 ToolbarItem(placement: .navigation) {
                     servicePicker.background(.regularMaterial, in: Capsule())
                         .padding(.trailing, 10)
-                }
-            }
-            if model.visible.count == 1 {
-                ToolbarItem(placement: .navigation) {
-                    Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
-                        .help(language.text(.toggleSidebar) + "  ⌃⌘S")
-                        .disabled(!session.canToggleSidebar)
                 }
             }
             ToolbarItemGroup(placement: .navigation) {

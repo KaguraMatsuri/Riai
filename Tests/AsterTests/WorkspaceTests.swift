@@ -1198,6 +1198,44 @@ extension WorkspaceTests {
         #expect(host.layer?.animation(forKey: "pageChange") != nil)
     }
 
+    @Test func claudeGlassStaysBehindScrollingHistory() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let script = WebAppearance.install(for: .claude, enabled: true, accent: "#ee44aa")
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                forMainFrameOnly: true, in: .defaultClient))
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1060, height: 680), configuration: config)
+        web.loadHTMLString("""
+            <title>Scroll</title>
+            <aside data-testid="menu-sidebar" style="width:280px;height:640px;overflow-y:auto">
+              <header style="position:sticky;top:0">
+                <a href="/new" id="wordmark" onclick="event.preventDefault();document.title='Home'">Claude</a>
+              </header>
+              <nav><a href="/new" id="newChat">New</a><div style="height:1600px"></div></nav>
+            </aside>
+            """, baseURL: AIService.claude.home)
+        try await wait { web.title == "Scroll" && !web.isLoading }
+        let checks = try await web.evaluateJavaScript("""
+            (() => {
+                const panel = document.querySelector('aside');
+                const brand = document.getElementById('wordmark');
+                panel.scrollTop = 220;
+                const css = getComputedStyle(panel);
+                const title = getComputedStyle(brand);
+                const result = [
+                    panel.scrollTop === 220 && css.backgroundImage.includes('gradient')
+                      && !css.backgroundAttachment.includes('local') && getComputedStyle(panel,'::before').content === 'none',
+                    title.boxShadow === 'none' && title.backgroundColor === 'rgba(0, 0, 0, 0)',
+                    getComputedStyle(document.getElementById('newChat')).boxShadow !== 'none'
+                ];
+                brand.click();
+                return result;
+            })()
+            """)
+        #expect(checks as? [Bool] == [true, true, true])
+        try await wait { web.title == "Home" }
+    }
+
     @Test func desktopGlassRecoversWhenPageStylesAreReplaced() async throws {
         for service in [AIService.chatGPT, .claude] {
             let config = WKWebViewConfiguration()
@@ -1216,9 +1254,13 @@ extension WorkspaceTests {
                 (() => {
                   document.querySelector('#riai-glass-style').remove();
                   window.dispatchEvent(new Event('pageshow'));
-                  const glass = getComputedStyle(document.querySelector('aside'), '::before');
+                  const panel = document.querySelector('aside');
+                  const layer = getComputedStyle(panel, '::before');
+                  const direct = \(service == .claude);
+                  const glass = direct ? getComputedStyle(panel) : layer;
                   return glass.backgroundImage.includes('gradient') && glass.borderRadius === '23px'
-                    && glass.boxShadow !== 'none' && glass.pointerEvents === 'none'
+                    && glass.boxShadow !== 'none'
+                    && (direct ? layer.content === 'none' && glass.pointerEvents !== 'none' : layer.pointerEvents === 'none')
                     && getComputedStyle(document.querySelector('aside > div')).backgroundColor === 'rgba(0, 0, 0, 0)'
                     && document.querySelectorAll('#riai-sidebar-controls').length === 1;
                 })()

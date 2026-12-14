@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import WebKit
-@testable import Aster
+@testable import Riai
 
 @Suite(.serialized) @MainActor
 struct WorkspaceTests {

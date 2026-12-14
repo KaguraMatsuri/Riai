@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Aster
+@testable import Riai
 
 struct AppLanguageTests {
     @Test func detectsPreferredLanguageAndRegionalVariant() {

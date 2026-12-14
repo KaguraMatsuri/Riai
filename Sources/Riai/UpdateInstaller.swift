@@ -36,8 +36,10 @@ struct UpdateInstaller {
         try run("/usr/bin/hdiutil", ["detach", mount.path])
         mounted = false
         let info = try Data(contentsOf: installer.candidate.appending(path: "Contents/Info.plist"))
-        guard let values = try PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any],
-              values["CFBundleIdentifier"] as? String == "local.matsuri.Aster",
+        // The installed app keeps its original identity across product renames.
+        guard let identifier = Bundle(url: installed)?.bundleIdentifier, !identifier.isEmpty,
+              let values = try PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any],
+              values["CFBundleIdentifier"] as? String == identifier,
               values["CFBundleShortVersionString"] as? String == update.release.version,
               values["CFBundleExecutable"] as? String == "Riai",
               let minimum = values["LSMinimumSystemVersion"] as? String,

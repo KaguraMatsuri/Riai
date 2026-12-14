@@ -8,7 +8,7 @@ for mode in bare website styled; do
     before=$(mktemp)
     trap 'rm -f "$before"' EXIT
     ps -axo pid=,comm= | awk '/^ *[0-9]+ +\/System\/Library\/.*\/com.apple.WebKit\./ { print $1 }' > "$before"
-    ASTER_BENCH="$mode" Scripts/test.sh -c release --skip-build --filter pageChanges &
+    RIAI_BENCH="$mode" Scripts/test.sh -c release --skip-build --filter pageChanges &
     runner=$!
     # Auxiliary WebKit services are launched by launchd. New PIDs are candidates,
     # never proof of ownership. Avoid adding shared or unrelated RSS to footprint.

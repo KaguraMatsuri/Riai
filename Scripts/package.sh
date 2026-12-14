@@ -14,17 +14,17 @@ if [[ -n "${RIAI_UNIVERSAL_SDK:-}" ]]; then
         local arguments=(-c release --scratch-path ".build/riai-$architecture"
                          --triple "$architecture-apple-macosx15.0" --sdk "$RIAI_UNIVERSAL_SDK")
         # Link against the selected SDK while keeping macOS 15 as the deployment target.
-        swift build "${arguments[@]}" --product Aster \
+        swift build "${arguments[@]}" --product Riai \
             -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$sdk_version" >&2
         swift build "${arguments[@]}" --show-bin-path
     }
     arm_bin=$(build_for_architecture arm64)
     intel_bin=$(build_for_architecture x86_64)
-    lipo -create "$arm_bin/Aster" "$intel_bin/Aster" -output "$app/Contents/MacOS/$app_name"
+    lipo -create "$arm_bin/Riai" "$intel_bin/Riai" -output "$app/Contents/MacOS/$app_name"
 else
-    swift build -c release --product Aster
+    swift build -c release --product Riai
     bin=$(swift build -c release --show-bin-path)
-    install -m 755 "$bin/Aster" "$app/Contents/MacOS/$app_name"
+    install -m 755 "$bin/Riai" "$app/Contents/MacOS/$app_name"
 fi
 mkdir -p "$app/Contents/Helpers"
 helper="$app/Contents/Helpers/RiaiRelaunch"
@@ -39,10 +39,10 @@ fi
 codesign --force --sign - --timestamp=none "$helper"
 install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-for localization in Sources/Aster/Resources/*.lproj; do
+for localization in Sources/Riai/Resources/*.lproj; do
     ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done
-for resource in Sources/Aster/Resources/Marks/*; do
+for resource in Sources/Riai/Resources/Marks/*; do
     install -m 644 "$resource" "$app/Contents/Resources/$(basename "$resource")"
 done
 icon_source="Packaging/$app_name.icon"

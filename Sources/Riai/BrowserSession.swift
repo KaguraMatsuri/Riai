@@ -122,7 +122,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     private var committed = false
     @ObservationIgnored private var lastCommitted: URL?
     @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
-    private static let trace = OSSignposter(subsystem: "local.matsuri.Aster", category: "Navigation")
+    private static let trace = OSSignposter(subsystem: "local.matsuri.Riai", category: "Navigation")
 
     init(service: AIService = .grok, dataStore: WKWebsiteDataStore? = nil, defaults: UserDefaults = .standard,
          library: Library? = nil) {

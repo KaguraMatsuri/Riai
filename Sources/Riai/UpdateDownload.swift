@@ -94,7 +94,9 @@ struct UpdateDownload: Sendable {
     private let key: Data?
 
     init(session: URLSession = ephemeralSession,
-         directory: URL = URL.cachesDirectory.appending(path: "local.matsuri.Aster/Updates", directoryHint: .isDirectory),
+         directory: URL = URL.cachesDirectory
+            .appending(path: Bundle.main.bundleIdentifier ?? "local.matsuri.Riai", directoryHint: .isDirectory)
+            .appending(path: "Updates", directoryHint: .isDirectory),
          publicKey: Data? = nil) {
         self.session = session
         self.directory = directory

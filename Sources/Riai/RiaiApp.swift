@@ -5,7 +5,7 @@ import WebKit
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 @main
-struct AsterApp: App {
+struct RiaiApp: App {
     @ViewState private var model = WorkspaceModel()
     private var session: BrowserSession { model.active }
     @ViewState private var shortcut = HotKey()

@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import SwiftUI
 import Testing
-@testable import Aster
+@testable import Riai
 
 private final class ReleaseFixture: URLProtocol, @unchecked Sendable {
     static let signer = Curve25519.Signing.PrivateKey()
@@ -158,6 +158,7 @@ struct SoftwareUpdateTests {
         let identity = try FileManager.default.attributesOfItem(atPath: app.path)[.systemFileNumber] as? NSNumber
         defer { try? FileManager.default.removeItem(at: dir) }
         let old = app.appending(path: "Contents/original")
+        try plist.write(to: app.appending(path: "Contents/Info.plist"))
         try Data([1]).write(to: old)
         let installer = try await Task.detached {
             try UpdateInstaller.prepare(signed, installed: app, publicKey: key)

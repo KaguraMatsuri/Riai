@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Aster",
+    name: "Riai",
     defaultLocalization: "en",
     platforms: [.macOS(.v15)],
     targets: [
-        .executableTarget(name: "Aster", resources: [.process("Resources")]),
-        .testTarget(name: "AsterTests", dependencies: ["Aster"])
+        .executableTarget(name: "Riai", resources: [.process("Resources")]),
+        .testTarget(name: "RiaiTests", dependencies: ["Riai"])
     ]
 )

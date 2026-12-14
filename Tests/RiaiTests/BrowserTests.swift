@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import WebKit
-@testable import Aster
+@testable import Riai
 
 @Suite(.serialized) @MainActor
 struct BrowserTests {
@@ -10,7 +10,7 @@ struct BrowserTests {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while !condition() {
             guard ContinuousClock.now < deadline else {
-                throw NSError(domain: "AsterTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out: \(description)"])
+                throw NSError(domain: "RiaiTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out: \(description)"])
             }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -393,7 +393,7 @@ struct BrowserTests {
         #expect(view === session.view)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_LIVE_TEST"] == "1"))
     func publicGrokXEntry() async throws {
         // Empty, ephemeral store. Only follow the public provider button, then stop
         // at X without entering credentials or approving an authorization request.
@@ -424,7 +424,7 @@ struct BrowserTests {
         #expect(session.current == nil && session.shareableURL == nil)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_LIVE_TEST"] == "1"))
     func publicHome() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
@@ -458,7 +458,7 @@ struct BrowserTests {
         Issue.record("No public composer found in WKWebView. Page title: \(view.title ?? "-")")
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_LIVE_TEST"] == "1"))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_LIVE_TEST"] == "1"))
     func emailSignInLanding() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Aster
+@testable import Riai
 
 struct LibraryTests {
     @Test func sharedSignInRedirectsStayInsideWebKit() throws {

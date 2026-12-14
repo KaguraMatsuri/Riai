@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 import Testing
 import WebKit
-@testable import Aster
+@testable import Riai
 
 /// Run one variant per process so WebKit and SwiftUI caches don't contaminate the other variant.
 @MainActor
 struct Benchmarks {
-    private var mode: String { ProcessInfo.processInfo.environment["ASTER_BENCH"] ?? "" }
+    private var mode: String { ProcessInfo.processInfo.environment["RIAI_BENCH"] ?? "" }
 
     private func footprintMiB() throws -> Double {
         var info = task_vm_info_data_t()
@@ -30,7 +30,7 @@ struct Benchmarks {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_BENCH"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_BENCH"] != nil))
     func pageChanges() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
@@ -71,7 +71,7 @@ struct Benchmarks {
             host.layoutSubtreeIfNeeded()
             try #require(browser.window === window)
         }
-        if let output = ProcessInfo.processInfo.environment["ASTER_RENDER"], mode != "bare" {
+        if let output = ProcessInfo.processInfo.environment["RIAI_RENDER"], mode != "bare" {
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
@@ -106,7 +106,7 @@ struct Benchmarks {
 }
 
 extension Benchmarks {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ASTER_BENCH"] == "split"))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_BENCH"] == "split"))
     func splitWorkspace() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

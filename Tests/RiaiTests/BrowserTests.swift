@@ -1,7 +1,30 @@
 import Foundation
+import SwiftUI
 import Testing
 import WebKit
 @testable import Riai
+
+// Send a Finder-style drag to WebKit without moving the pointer, showing a
+// window or writing to the user's clipboard. Only the local fixture gets files.
+private final class FileDrag: NSObject, NSDraggingInfo {
+    @MainActor var draggingDestinationWindow: NSWindow?
+    @MainActor let draggingPasteboard = NSPasteboard.withUniqueName()
+    @MainActor var draggingLocation = NSPoint.zero
+    @MainActor var draggedImageLocation: NSPoint { draggingLocation }
+    @MainActor var draggingSourceOperationMask: NSDragOperation { .copy }
+    @MainActor var draggingSource: Any? { nil }
+    @MainActor var draggingSequenceNumber: Int { ObjectIdentifier(self).hashValue }
+    var numberOfValidItemsForDrop = 0
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    var draggedImage: NSImage? { nil }
+    func resetSpringLoading() {}
+    @MainActor func slideDraggedImage(to point: NSPoint) {}
+    @MainActor func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?,
+        classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
 
 @Suite(.serialized) @MainActor
 struct BrowserTests {
@@ -13,6 +36,190 @@ struct BrowserTests {
                 throw NSError(domain: "RiaiTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out: \(description)"])
             }
             try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private func dropFiles(in web: WKWebView, names: [String]) async throws -> [String] {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = try names.map { name in
+            let url = folder.appendingPathComponent(name)
+            try Data("contents of \(name)".utf8).write(to: url)
+            return url as NSURL
+        }
+        let drag = FileDrag()
+        defer { drag.draggingPasteboard.releaseGlobally() }
+        let window = try #require(web.window)
+        drag.draggingDestinationWindow = window
+        drag.draggingLocation = web.convert(NSPoint(x: web.bounds.midX, y: web.bounds.midY), to: nil)
+        let content = try #require(window.contentView)
+        let location = content.superview?.convert(drag.draggingLocation, from: nil) ?? drag.draggingLocation
+        let hit = try #require(content.hitTest(location))
+        try #require(hit === web || hit.isDescendant(of: web))
+        drag.numberOfValidItemsForDrop = files.count
+        try #require(drag.draggingPasteboard.writeObjects(files))
+        _ = web.draggingEntered(drag)
+        // WebKit replies to draggingUpdated asynchronously from its web process.
+        for _ in 0..<2 {
+            _ = web.draggingUpdated(drag)
+            _ = try await web.evaluateJavaScript("document.readyState")
+        }
+        guard !web.draggingUpdated(drag).isEmpty, web.prepareForDragOperation(drag) else {
+            web.draggingExited(drag)
+            return []
+        }
+        // The native drop can return before WebKit grants the page file access.
+        let title = UUID().uuidString
+        _ = try await web.evaluateJavaScript("""
+            window.addEventListener('drop', () => document.title = '\(title)', {capture:true, once:true})
+            """)
+        try #require(web.performDragOperation(drag))
+        try await waitFor("WebKit file delivery") { web.title == title }
+        let contents = try await web.callAsyncJavaScript("""
+            return await Promise.all(window.received.map(f => f.text()))
+            """, arguments: [:], in: nil, contentWorld: .page)
+        return try #require(contents as? [String])
+    }
+
+    @Test func fileDropReachesOnlyTheTargetComposer() async throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let fixtures: [(AIService, String)] = [
+            (.grok, """
+                <main id="grok-content-area"><div role="presentation">
+                    <form><textarea>draft</textarea></form><input hidden id="attach" type="file" multiple>
+                </div></main>
+                """),
+            (.chatGPT, """
+                <main data-slot="conversation"></main><footer><form>
+                    <textarea id="mobile-composer-prompt">draft</textarea>
+                    <input hidden type="file" accept="image/*" multiple>
+                    <input hidden id="attach" type="file" multiple>
+                    <input hidden type="file" accept="image/*" capture>
+                </form></footer>
+                """),
+            (.gemini, """
+                <main><chat-window><input-area-v2><rich-textarea><div contenteditable="true">draft</div></rich-textarea>
+                    <uploader><images-files-uploader><input id="attach" type="file" accept=".txt,text/csv,.csv" multiple>
+                    </images-files-uploader><input type="file" accept="image/*,video/*" multiple>
+                    <input type="file" accept=".txt,text/csv,.csv" multiple></uploader>
+                </input-area-v2></chat-window></main>
+                """),
+            (.claude, """
+                <main><form><div class="ProseMirror" contenteditable="true">draft</div>
+                    <input type="file" id="attach" multiple hidden>
+                </form></main>
+                """)
+        ]
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        model.showAll()
+        let sessions = model.visible.map { model.session($0) }
+        defer { sessions.forEach { $0.shutDown() } }
+        sessions.forEach { $0.start(at: nil) }
+        let host = NSHostingView(rootView: PaneGrid(model: model))
+        panel.contentView = host
+        try await waitFor("four panes") {
+            host.layoutSubtreeIfNeeded()
+            return sessions.count == 4 && sessions.allSatisfy { $0.view?.window === panel && $0.view?.bounds.isEmpty == false }
+        }
+        for (service, html) in fixtures {
+            let web = try #require(model.session(service).view)
+            web.loadHTMLString("""
+                <title>Ready</title><style>body{margin:0}main{height:70vh}</style>
+                <aside><input type="file" multiple hidden></aside>
+                \(html)
+                <script>
+                window.received=[]; window.actions=[];
+                document.addEventListener('submit', e=>{e.preventDefault(); actions.push('submit')});
+                document.addEventListener('change', e=>{
+                    actions.push(e.target.id); received.push(...e.target.files)
+                });
+                </script>
+                """, baseURL: service.home)
+            try await waitFor("drop fixture") { !web.isLoading && web.title == "Ready" }
+        }
+        for (index, session) in sessions.enumerated() {
+            let web = try #require(session.view)
+            let files = ["第一份.txt", "second.csv"]
+            let received = try await dropFiles(in: web, names: files)
+            #expect(received == files.map { "contents of \($0)" })
+            let state = try await web.evaluateJavaScript("""
+                const editor = document.querySelector('textarea,[contenteditable]');
+                [editor.value ?? editor.textContent,...actions,...received.map(file=>file.name)]
+                """)
+            #expect(state as? [String] == ["draft", "attach"] + files)
+            for (otherIndex, other) in sessions.enumerated() {
+                let changes = try await other.view?.evaluateJavaScript("actions.length") as? Int
+                #expect(changes == (otherIndex <= index ? 1 : 0))
+            }
+        }
+    }
+
+    @Test func fileDropDefersToTheSiteAndChecksTheCurrentInput() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "styleSidebar")
+        let session = BrowserSession(service: .chatGPT, dataStore: .nonPersistent(), defaults: defaults)
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let web = try #require(session.view)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = web
+        defer { panel.close() }
+        web.loadHTMLString("""
+            <title>Ready</title><style>body{margin:0} main{height:90vh}</style>
+            <main><form><textarea id="prompt-textarea">draft</textarea>
+                <input hidden type="file" multiple>
+            </form></main>
+            <script>
+            window.received=[]; window.actions=[];
+            document.addEventListener('change', e=>{
+                actions.push('fallback'); received.push(...e.target.files)
+            });
+            // A site can mount its own listeners on window after document start.
+            window.addEventListener('dragover', e=>e.preventDefault(), {once:true});
+            window.addEventListener('drop', e=>{
+                e.preventDefault(); actions.push('native'); received.push(...e.dataTransfer.files)
+            }, {once:true});
+            </script>
+            """, baseURL: session.service.home)
+        try await waitFor("site drop handler") { web.title == "Ready" && !web.isLoading }
+        let native = try await dropFiles(in: web, names: ["native.txt"])
+        #expect(native == ["contents of native.txt"])
+        #expect(try await web.evaluateJavaScript("actions") as? [String] == ["native"])
+
+        // Re-render the form as a single-file picker. Neither an unsupported
+        // extension nor a batch may be handed to that input even in part.
+        _ = try await web.evaluateJavaScript("""
+            received.length = 0;
+            document.querySelector('input').outerHTML = '<input hidden type="file" accept=".txt">';
+            """)
+        #expect(try await dropFiles(in: web, names: ["one.txt","two.txt"]).isEmpty)
+        #expect(try await dropFiles(in: web, names: ["one.csv"]).isEmpty)
+        let single = try await dropFiles(in: web, names: ["one.TXT"])
+        #expect(single == ["contents of one.TXT"])
+        #expect(try await web.evaluateJavaScript("actions") as? [String] == ["native","fallback"])
+
+        for change in [
+            "document.querySelector('input').disabled = true",
+            "document.querySelector('input').outerHTML = '<input type=file hidden><input type=file hidden>'",
+            "document.querySelector('input').remove(); document.querySelector('main').role = 'dialog'",
+            "document.querySelector('main').removeAttribute('role'); history.pushState({},'', '/auth/login')"
+        ] {
+            _ = try await web.evaluateJavaScript("received.length = 0; \(change)")
+            #expect(try await dropFiles(in: web, names: ["skip.txt"]).isEmpty)
+            #expect(try await web.evaluateJavaScript("actions") as? [String] == ["native","fallback"])
         }
     }
 

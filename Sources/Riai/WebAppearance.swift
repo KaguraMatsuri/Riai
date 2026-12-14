@@ -76,6 +76,7 @@ enum WebAppearance {
             };
             installStyle();
             const signal = events.signal;
+            \#(fileDrop(for: service))
             \#(service == .gemini ? geminiAppPromotion : "")
             document.addEventListener('DOMContentLoaded', installStyle, {once:true, signal});
             addEventListener('pageshow', installStyle, {signal});
@@ -83,6 +84,89 @@ enum WebAppearance {
                 if (!document.hidden) installStyle();
             }, {signal});
         })();
+        """#
+    }
+
+    // Use this document's own attachment input. No file bytes or paths cross
+    // the Swift bridge, and switching the selected pane cannot redirect a drop.
+    private static func fileDrop(for service: AIService) -> String {
+        #"""
+        const outsideChat = 'aside,nav,dialog,[role="dialog"],[role="alertdialog"],[aria-modal=true],' +
+            '[role="navigation"],[data-slot="sidebar"],[data-testid="sidebar"],[inert]';
+        const composer = 'form,footer,fieldset,[data-slot="composer"],[data-testid="composer"],input-area,input-area-v2';
+        const chat = 'main,[role="main"],chat-window';
+        const attachmentInput = target => {
+            if (!(target instanceof Element) || target.closest(outsideChat + ',input,select,[role="menu"]')) return;
+            const editors = [...document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable="plaintext-only"]')]
+                .filter(el => !el.closest(outsideChat + ',[aria-disabled=true],[aria-hidden=true]') &&
+                    !el.matches(':disabled,[readonly]') && el.getClientRects().length &&
+                    getComputedStyle(el).visibility === 'visible');
+            const editor = editors.find(el => el.matches('#prompt-textarea,#mobile-composer-prompt,[data-testid="chat-input"]'))
+                ?? (editors.length === 1 ? editors[0] : null);
+            if (!editor) return;
+            const box = editor.closest(composer);
+            if (!target.closest(chat) && !box?.contains(target) && !editor.contains(target)) return;
+            const form = editor.closest('form');
+            const targetForm = target.closest('form');
+            if (targetForm && targetForm !== form) return;
+
+            // Grok keeps its hidden file picker beside the form. Gemini and
+            // ChatGPT also have separate media, photo and camera pickers.
+            for (const scope of new Set([box, form, editor.closest(chat)])) {
+                if (!scope) continue;
+                const inputs = [...scope.querySelectorAll('input[type="file"]')].filter(el =>
+                    !el.closest(outsideChat) && !el.matches('[capture],[webkitdirectory],[directory]') &&
+                    (!el.form || el.form === form));
+                if (!inputs.length) continue;
+                const general = inputs.filter(el => !el.accept || el.closest('images-files-uploader'));
+                const choices = general.length ? general : inputs;
+                if (choices.length !== 1 || choices[0].matches(':disabled,[aria-disabled=true]')) return;
+                return choices[0];
+            }
+        };
+        const acceptsFile = (input, file) => !input.accept || input.accept.toLowerCase().split(',').some(value => {
+            const type = value.trim();
+            if (type.startsWith('.')) return file.name.toLowerCase().endsWith(type);
+            if (type === '*/*') return true;
+            if (type.endsWith('/*')) return file.type.startsWith(type.slice(0,-1));
+            return type && type === file.type;
+        });
+        // A stationary drag generates many updates. Reuse only the hover
+        // decision, then resolve the form again on release before sharing files.
+        let hoverTarget;
+        const handleFiles = event => {
+            if (event.defaultPrevented || event.cancelBubble || !(\#(pageCheck(service)))) return;
+            const transfer = event.dataTransfer;
+            if (event.type === 'dragover') {
+                if (event.target !== hoverTarget && !attachmentInput(event.target)) return;
+                hoverTarget = event.target;
+                event.preventDefault();
+                transfer.dropEffect = 'copy';
+                return;
+            }
+            const input = attachmentInput(event.target);
+            if (!input) return;
+            event.preventDefault();
+            const files = transfer.files;
+            if (!files.length || (!input.multiple && files.length > 1) ||
+                [...transfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory) ||
+                ![...files].every(file => acceptsFile(input, file))) return;
+            input.files = files;
+            input.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+            input.dispatchEvent(new Event('change', {bubbles:true}));
+        };
+        // Listen last in the bubble phase, even if the SPA mounted its own
+        // window handler after document start. A consumed event stays native.
+        const afterWebsite = event => {
+            if (event.type === 'drop') hoverTarget = null;
+            removeEventListener(event.type, handleFiles);
+            if (event.isTrusted && event.dataTransfer?.types.includes('Files')) {
+                addEventListener(event.type, handleFiles, {once:true, signal});
+            }
+        };
+        addEventListener('dragover', afterWebsite, {capture:true, signal});
+        addEventListener('drop', afterWebsite, {capture:true, signal});
+        addEventListener('dragleave', () => { hoverTarget = null; }, {capture:true, signal});
         """#
     }
 

@@ -103,12 +103,14 @@ struct AsterApp: App {
                     StandardMenuLanguage.shared.select(selection)
                 }
         }
-        MenuBarExtra("Riai", systemImage: "asterisk", isInserted: $menuBar) {
+        MenuBarExtra(isInserted: $menuBar) {
             Button(language.text(.showApp)) { present() }
             Button(language.text(.newChat)) { present(); session.newChat() }
             Divider()
             SettingsLink { Text(language.text(.settings)) }
             Button(language.text(.quit)) { NSApp.terminate(nil) }
+        } label: {
+            Image(nsImage: MenuBarMark.image).accessibilityLabel("Riai")
         }
     }
 

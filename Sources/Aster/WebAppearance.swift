@@ -67,6 +67,7 @@ enum WebAppearance {
             };
             installStyle();
             const signal = events.signal;
+            \#(service == .gemini ? geminiAppPromotion : "")
             document.addEventListener('DOMContentLoaded', installStyle, {once:true, signal});
             addEventListener('pageshow', installStyle, {signal});
             document.addEventListener('visibilitychange', () => {
@@ -138,10 +139,45 @@ enum WebAppearance {
         return #":is(button,[role="button"]):is(\#(named)):not([tabindex="-1"]:not(:has(svg,mat-icon)))"#
     }
 
+    // Some Gemini variants expose only a translated text label in the top bar.
+    private static let geminiAppPromotion = #"""
+    const topBar = 'header,[role=banner],bard-header,top-bar-actions,.top-bar-actions,.top-bar,.app-header';
+    const promotion = /^(?:(?:get|download) (?:the )?(?:gemini )?app|取得應用程式|下載應用程式|获取应用|下载应用|アプリを入手|App herunterladen|Obtener la aplicación|Hämta appen|Λήψη εφαρμογής)$/i;
+    const checkButton = el => {
+        if (!el.closest(topBar) || el.closest('message-content,model-response,user-query,[role=dialog]')) return;
+        const matches = [el.getAttribute('aria-label'), el.textContent, el.querySelector(".mdc-button__label")?.textContent]
+            .some(text => text && promotion.test(text.trim()));
+        el.toggleAttribute('data-riai-app-promotion', matches);
+    };
+    const buttons = 'button,a,[role=button]';
+    const scan = node => {
+        const button = node.parentElement?.closest(buttons);
+        if (button) checkButton(button);
+        if (node.nodeType !== 1 || node.closest('model-response,user-query,message-content')) return;
+        if (node.matches(buttons)) checkButton(node);
+        node.querySelectorAll(buttons).forEach(checkButton);
+    };
+    const observer = new MutationObserver(records => {
+        for (const record of records) record.addedNodes.forEach(scan);
+    });
+    observer.observe(document, {childList:true, subtree:true});
+    if (document.documentElement) scan(document.documentElement);
+    signal.addEventListener('abort', () => observer.disconnect(), {once:true});
+    """#
+
     private static func controlStyle(for service: AIService) -> String {
         let wrapper = service == .grok
             ? #", [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child)"# : ""
+        let promotion = service == .gemini ? #"""
+        :root :is([data-riai-app-promotion], get-app-button, download-app-button,
+            [data-test-id="get-app-button"], [data-test-id="get-the-app-button"],
+            [data-test-id="download-app-button"], [data-test-id="get-mobile-app-button"],
+            button[aria-label="取得應用程式"], button[aria-label="Get the app" i]) {
+            display: none !important;
+        }
+        """# : ""
         return #"""
+        \#(promotion)
         :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"])\#(wrapper) {
             display: none !important;
         }
@@ -357,7 +393,7 @@ enum WebAppearance {
         }
         """#
         return #"""
-        :root { accent-color: var(--riai-accent); }
+        :root \#(service == .chatGPT ? shell : "") { accent-color: var(--riai-accent); }
         :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
         :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
         /* A sidebar often contains another matching nav. Paint one shell.
@@ -446,7 +482,9 @@ enum WebAppearance {
         case .claude:
             actions = #"""
             :is(aside,nav,[data-testid="menu-sidebar"],[data-testid="sidebar"])
-                :is(a[href="/new"], a[href="/search"], button[data-testid="new-chat"],
+                :is(a[href="/new"]:not([aria-label*="Claude" i],[aria-label*="Home" i],
+                     [data-testid*="logo" i],[data-testid*="wordmark" i],:has(svg:only-child,img:only-child)),
+                     a[href="/search"], button[data-testid="new-chat"],
                      button[data-testid="user-menu-button"],button[data-testid="search-button"]),
             :is([data-testid="model-selector-dropdown"], [data-testid="chat-actions-dropdown"],
                 [data-testid="add-content-button"], [data-testid="share-button"]),
@@ -462,7 +500,7 @@ enum WebAppearance {
             :is(dialog,[role="dialog"],[role="alertdialog"]) button:is([data-slot="dialog-close"],
                 [aria-label="Close" i],[aria-label="关闭"],[aria-label="關閉"],[aria-label="閉じる"]),
             [role="dialog"] button[data-w-component="button"]
-        ):not(:disabled,[aria-disabled="true"],[role^="menuitem"],[role="option"],
+        ):not(\#(sliderParts),:disabled,[aria-disabled="true"],[role^="menuitem"],[role="option"],
               [type="submit"],[data-variant="destructive"],[data-variant="primary"],[data-variant="danger"],
               [role="menu"] *,[role="listbox"] *,[role="menuitem"] *,[aria-pressed="true"]) {
             color: var(--riai-ink) !important;
@@ -557,11 +595,17 @@ enum WebAppearance {
     }
     """#
 
+    private static let sliderParts = #"""
+    [role="slider"], input[type="range"], [data-slot*="slider"],
+    [role="slider"] *, [data-slot*="slider"] *,
+    :has([role="slider"], input[type="range"], [data-slot*="slider"])
+    """#
+
     private static let menuItems = #"""
-    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"] {
+    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"]:not(\#(sliderParts)) {
         border-radius: 10px !important;
     }
-    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"]:is(:hover, :focus-visible, [data-highlighted]):not([aria-disabled="true"], :disabled, :has([aria-selected="true"],[aria-checked="true"])) {
+    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"]:is(:hover, :focus-visible, [data-highlighted]):not(\#(sliderParts), [aria-disabled="true"], :disabled, :has([aria-selected="true"],[aria-checked="true"])) {
         background-color: color-mix(in srgb, var(--riai-accent) 15%, transparent) !important;
     }
     """#

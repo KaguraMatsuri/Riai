@@ -1044,6 +1044,23 @@ extension WorkspaceTests {
         }
     }
 
+    @Test func menuBarUsesCharacterTemplate() {
+        let mark = MenuBarMark.image
+        #expect(mark.isTemplate)
+        #expect(mark.size == NSSize(width: 18, height: 18))
+        #expect(mark.representations.map(\.pixelsWide).sorted() == [18, 36])
+        for case let rep as NSBitmapImageRep in mark.representations {
+            let scale = rep.pixelsWide / 18
+            func alpha(_ x: Int, _ y: Int) -> CGFloat {
+                rep.colorAt(x: x * scale, y: y * scale)?.alphaComponent ?? -1
+            }
+            #expect(alpha(0, 0) == 0)
+            #expect(alpha(9, 6) > 0.9)
+            #expect(alpha(5, 11) == 0)
+            #expect(alpha(12, 11) == 0)
+        }
+    }
+
     @Test func webGlassReachesActualControlsAndOnlyTheInnerDialog() async throws {
         _ = NSApplication.shared
         let actions: [(AIService, String)] = [
@@ -1060,6 +1077,12 @@ extension WorkspaceTests {
             let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1140, height: 740), configuration: config)
             web.loadHTMLString("""
                 <title>Materials</title>
+                <div role=menu><div role=menuitem data-highlighted id=track><input type=range></div></div>
+                <nav data-testid=menu-sidebar><a href=/new id=brand><svg></svg></a></nav>
+                <header><button id=temp>Temporary chat</button></header>
+                <script>document.querySelector('header').insertAdjacentHTML('afterbegin',
+                    '<button id="getApp"><span>取得應用程式</span></button>')</script>
+                <main><a id=article>取得應用程式</a></main>
                 <style>button{box-shadow:none}</style>
                 \(markup)
                 <div role=dialog id=wrapper><div class=mat-mdc-dialog-surface id=panel>
@@ -1072,7 +1095,12 @@ extension WorkspaceTests {
             let ok = try await web.evaluateJavaScript("""
                 (() => {
                     const shadow = id => getComputedStyle(document.getElementById(id)).boxShadow !== 'none';
-                    return ['action','panel','popup','cancel'].every(shadow) &&
+                    const visible = id => document.getElementById(id).getClientRects().length > 0;
+                    const track = document.getElementById('track');
+                    return visible('temp') && visible('article') && visible('getApp') === \(service != .gemini) &&
+                        (\(service != .chatGPT) || (getComputedStyle(track).backgroundColor === 'rgba(0, 0, 0, 0)' &&
+                            getComputedStyle(track.firstChild).accentColor !== 'rgb(255, 51, 136)')) &&
+                        !shadow('brand') && ['action','panel','popup','cancel'].every(shadow) &&
                         !['inline','wrapper','danger'].some(shadow);
                 })()
                 """)

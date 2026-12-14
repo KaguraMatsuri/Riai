@@ -36,6 +36,12 @@ enum WebAppearance {
             if (document.getElementById('riai-glass-style')) return;
             globalThis.riaiStyleEvents?.abort();
             const events = globalThis.riaiStyleEvents = new AbortController();
+            // The isolated world belongs to this document and this pane.
+            let recentControl;
+            globalThis.riaiToggleSidebar = async () => {
+                if (!(\#(pageCheck(service)))) return false;
+                \#(toggle(for: service))
+            };
             const nodes = [];
             const installStyle = () => {
                 if (!document.documentElement || !(\#(pageCheck(service)))) return;
@@ -81,6 +87,7 @@ enum WebAppearance {
         #"""
         if (location.origin !== 'https://\#(service.host)' || (\#(pageCheck(service)))) return;
         globalThis.riaiStyleEvents?.abort();
+        delete globalThis.riaiToggleSidebar;
         document.getElementById('riai-glass-style')?.remove();
         document.getElementById('riai-page-style')?.remove();
         document.getElementById('riai-sidebar-controls')?.remove();
@@ -640,13 +647,49 @@ enum WebAppearance {
         sheet.disabled = true;
         try { return read(); } finally { sheet.disabled = false; }
     };
+    // Reuse only a two-way switch during the current burst. Drawer openers
+    // and close buttons can coexist, so always resolve those from the page.
+    const stable = 'button:is([aria-controls="app-sidebar"],[aria-keyshortcuts~="Meta+B"],' +
+        '[data-testid="sidebar-toggle"],[data-testid="sidebar-toggle-button"],[data-testid="toggle-sidebar"],' +
+        '[data-test-id="side-nav-menu-button"],[data-test-id="side-nav-toggle-button"],[data-sidebar-toggle])';
+    const reusable = button => !button.closest('aside,dialog,[role=dialog]') &&
+        (button.matches(stable) || (innerWidth >= 768 &&
+            button.matches('button[aria-controls~="ds-sidebar"]:not([data-testid],[aria-label])')));
     const clickSidebar = button => {
         const root = document.documentElement;
         clearTimeout(globalThis.riaiMotionTimer);
-        root.setAttribute('data-riai-toggling','');
-        globalThis.riaiMotionTimer = setTimeout(() => root.removeAttribute('data-riai-toggling'), 380);
+        if (!root.hasAttribute('data-riai-toggling')) root.setAttribute('data-riai-toggling','');
+        globalThis.riaiMotionTimer = setTimeout(() => {
+            recentControl = null;
+            root.removeAttribute('data-riai-toggling');
+        }, 380);
+        if (recentControl?.button !== button) {
+            recentControl = null;
+            if (reusable(button)) {
+                // Check the short ancestor path for responsive style changes
+                // without unhiding controls and forcing a layout on each click.
+                const path = [];
+                for (let el = button; el && el !== document.body; el = el.parentElement) {
+                    path.push([el, el.parentElement, el.className, el.getAttribute('style')]);
+                }
+                recentControl = {button, path, page:location.href, width:innerWidth, height:innerHeight};
+            }
+        }
         button.click();
     };
+    if (recentControl) {
+        const {button, path, page, width, height} = recentControl;
+        if (button.isConnected && page === location.href && width === innerWidth && height === innerHeight &&
+            reusable(button) && !button.matches(':disabled,[aria-disabled=true]') &&
+            path.every(([el, parent, cls, style]) => el.parentElement === parent &&
+                el.className === cls && el.getAttribute('style') === style) &&
+            !button.closest('[inert],[hidden],[aria-hidden=true]') &&
+            !document.querySelector('dialog[open],[aria-modal=true]')) {
+            clickSidebar(button);
+            return true;
+        }
+        recentControl = null;
+    }
     """#
 
     // Desktop rails and narrow drawers can both be mounted. Choose the visible
@@ -680,11 +723,10 @@ enum WebAppearance {
         }
     }
 
-    static func toggle(for service: AIService) -> String {
+    private static func toggle(for service: AIService) -> String {
         if service == .grok { return grokToggle }
         let controls = controlSelector(for: service) + ", " + namedControls(for: service)
         return #"""
-        if (!(\#(pageCheck(service)))) return false;
         \#(sidebarClick)
         const panel = ':is(\#(sidebarSelector(for: service)))';
         globalThis.riaiCancelPendingSidebar?.();

@@ -66,7 +66,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func toggleSidebar() {
-        runSidebarControl(WebAppearance.toggle(for: service))
+        runSidebarControl("return globalThis.riaiToggleSidebar?.()")
     }
 
     func searchSidebar() {

@@ -361,6 +361,49 @@ extension WorkspaceTests {
         #expect(WorkspaceModel(defaults: defaults, temporary: true).visible == [.grok])
     }
 
+    @Test func rapidSidebarClicksReachCurrentButton() async throws {
+        _ = NSApplication.shared
+        let controls: [AIService: String] = [
+            .grok: "aria-controls='app-sidebar' aria-keyshortcuts='Meta+B'",
+            .chatGPT: "aria-controls='ds-sidebar'",
+            .gemini: "data-test-id='side-nav-menu-button'",
+            .claude: "data-testid='sidebar-toggle'"
+        ]
+        for service in AIService.allCases {
+            let pane = BrowserSession(service: service, dataStore: .nonPersistent())
+            pane.start(at: nil)
+            defer { pane.shutDown() }
+            let web = try #require(pane.view)
+            web.frame = CGRect(x: 0, y: 0, width: 1080, height: 600)
+            let control = try #require(controls[service])
+            web.loadHTMLString("""
+                <title>Ready</title><header data-app-shell><div data-leading-chrome>
+                <button \(control) onclick="window.hits++;document.body.classList.toggle('open')">Toggle</button>
+                </div></header><main></main>
+                <script>window.hits=0;document.querySelector('main').innerHTML =
+                  '<div><button aria-label="More">...</button></div>'.repeat(300)</script>
+                """, baseURL: service.home)
+            try await wait { pane.canToggleSidebar && web.title == "Ready" && !web.isLoading }
+            for pass in 0..<4 {
+                for _ in 0..<9 { pane.toggleSidebar() }
+                let hits = try await web.evaluateJavaScript("window.hits")
+                #expect(hits as? Int == (pass + 1) * 9)
+                let open = try await web.evaluateJavaScript("document.body.classList.contains('open')")
+                #expect(open as? Bool == pass.isMultiple(of: 2))
+            }
+            _ = try await web.evaluateJavaScript("""
+                const old = document.querySelector('header button');
+                const next = old.cloneNode(true);
+                next.onclick = () => document.title = '123';
+                old.after(next);
+                old.style.display = 'none';
+                void 0
+                """)
+            pane.toggleSidebar()
+            try await wait { web.title == "123" }
+        }
+    }
+
     @Test func sidebarTargetsOnlyTheVisibleControlInItsOwnPane() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
@@ -409,6 +452,12 @@ extension WorkspaceTests {
             pane.toggleSidebar()
             try await wait { pane.view?.title == "Ready" }
         }
+        for _ in 0..<3 {
+            for service in model.order { model.session(service).toggleSidebar() }
+        }
+        try await wait { model.order.allSatisfy { model.session($0).view?.title == "Toggled" } }
+        for service in model.order { model.session(service).toggleSidebar() }
+        try await wait { model.order.allSatisfy { model.session($0).view?.title == "Ready" } }
         let claude = model.session(.claude)
         let web = try #require(claude.view)
         _ = try await web.evaluateJavaScript("""
@@ -664,6 +713,19 @@ extension WorkspaceTests {
         try await sampleSlide(web, edge: width, from: 960, to: 1240)
         pane.toggleSidebar()
         try await sampleSlide(web, edge: width, from: 1240, to: 960)
+        // Reverse a running transition rather than waiting for its end.
+        pane.toggleSidebar()
+        let midpoint = try await web.evaluateJavaScript("""
+            window.rail.getBoundingClientRect();
+            for (const animation of window.rail.getAnimations()) {
+                animation.pause();
+                animation.currentTime = animation.effect.getTiming().duration / 2;
+            }
+            \(width)
+            """)
+        let partial = try #require(midpoint as? Int)
+        pane.toggleSidebar()
+        try await sampleSlide(web, edge: width, from: partial, to: 960)
         #expect((try await web.evaluateJavaScript("window.rail === document.querySelector('bard-sidenav')")) as? Bool == true)
         #expect((try await web.evaluateJavaScript("document.querySelector('textarea').value")) as? String == "My draft")
     }

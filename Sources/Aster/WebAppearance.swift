@@ -33,29 +33,45 @@ enum WebAppearance {
         return #"""
         (() => {
             if (!(\#(pageCheck(service)))) return;
+            if (document.getElementById('riai-glass-style')) return;
+            globalThis.riaiStyleEvents?.abort();
+            const events = globalThis.riaiStyleEvents = new AbortController();
+            const nodes = [];
             const installStyle = () => {
-                if (!document.documentElement || document.getElementById('riai-glass-style')) return;
+                if (!document.documentElement || !(\#(pageCheck(service)))) return;
+                const host = document.head || document.documentElement;
+                if (nodes.length) {
+                    for (const node of nodes) {
+                        if (!node.isConnected && !document.getElementById(node.id)) host.append(node);
+                    }
+                    return;
+                }
                 const enabled = \#(enabled);
                 const color = '\#(accent)';
-                const host = document.head || document.documentElement;
                 if (\#(service == .grok)) {
                     const chrome = document.createElement('style');
                     chrome.id = 'riai-page-style';
                     chrome.textContent = `\#(service == .grok ? pageChrome : "")`;
-                    host.append(chrome);
+                    nodes.push(chrome);
                 }
                 const controls = document.createElement('style');
                 controls.id = 'riai-sidebar-controls';
                 controls.textContent = `\#(controlStyle(for: service))`;
-                host.append(controls);
+                nodes.push(controls);
                 const style = document.createElement('style');
                 style.id = 'riai-glass-style';
                 style.textContent = `\#(stylesheet)`;
-                host.append(style);
+                nodes.push(style);
+                host.append(...nodes);
                 \#(update(for: service))
             };
             installStyle();
-            document.addEventListener('DOMContentLoaded', installStyle, {once:true});
+            const signal = events.signal;
+            document.addEventListener('DOMContentLoaded', installStyle, {once:true, signal});
+            addEventListener('pageshow', installStyle, {signal});
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) installStyle();
+            }, {signal});
         })();
         """#
     }
@@ -63,6 +79,7 @@ enum WebAppearance {
     static func remove(for service: AIService) -> String {
         #"""
         if (location.origin !== 'https://\#(service.host)' || (\#(pageCheck(service)))) return;
+        globalThis.riaiStyleEvents?.abort();
         document.getElementById('riai-glass-style')?.remove();
         document.getElementById('riai-page-style')?.remove();
         document.getElementById('riai-sidebar-controls')?.remove();
@@ -168,6 +185,17 @@ enum WebAppearance {
 
     """#
 
+    private static let glassPanel = """
+        content: "";
+        position: absolute;
+        inset: 6px 2px 8px 8px;
+        z-index: -1;
+        pointer-events: none;
+        border-radius: 23px;
+        background: var(--riai-sidebar-fill);
+        box-shadow: var(--riai-sidebar-shadow);
+        """
+
     private static let grokSidebar = #"""
     /* The desktop panel sits next to the conversation. Keep the highlights
        static so scrolling and resizing don't sample a window-height backdrop. */
@@ -183,20 +211,7 @@ enum WebAppearance {
         border-inline-end-color: transparent !important;
     }
     aside#app-sidebar::before {
-        content: "";
-        position: absolute;
-        inset: 6px 2px 8px 8px;
-        z-index: -1;
-        pointer-events: none;
-        border-radius: 23px;
-        background:
-            linear-gradient(135deg, light-dark(#ffffff8c, #ffffff10), transparent 28%, transparent 78%, #ffffff0a),
-            linear-gradient(165deg, color-mix(in srgb, var(--riai-accent) 9%, transparent),
-                transparent 36%, transparent 69%, color-mix(in srgb, var(--riai-accent) 6%, transparent)),
-            light-dark(rgb(231 232 237 / 78%), rgb(46 46 51 / 80%));
-        box-shadow: inset 0 1px 1px light-dark(#fff, #ffffff38),
-            inset 0 0 0 1px light-dark(#ffffff80, #ffffff12),
-            0 0 0 0.5px light-dark(#0002, #0006), 0 3px 12px light-dark(#16192312, #0004);
+        \#(glassPanel)
     }
     #app-sidebar > div:first-child:has(> header) {
         box-sizing: border-box;
@@ -308,11 +323,11 @@ enum WebAppearance {
         switch service {
         case .grok: "aside#app-sidebar"
         case .chatGPT:
-            #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, [data-slot="sidebar"], [data-testid="sidebar"], [data-testid="history-sidebar"], aside:has(nav a[href^="/c/"]), [role="dialog"]:has(nav [data-octane-navigation-item="new_chat"]), [role="dialog"]:has(nav a[href^="/c/"])"#
+            #"#ds-sidebar, #stage-slideover-sidebar, #stage-sidebar-tiny-bar, nav[data-slot="sidebar-rail"], [data-slot="sidebar"], [data-testid="sidebar"], [data-testid="history-sidebar"], aside:has(nav a[href^="/c/"]), [role="dialog"]:has(nav [data-octane-navigation-item="new_chat"]), [role="dialog"]:has(nav a[href^="/c/"])"#
         case .gemini:
             "bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id=side-navigation], [data-test-id=side-nav]"
         case .claude:
-            #"[data-testid="menu-sidebar"], [data-testid="sidebar"], [data-testid="sidebar-nav"], [data-testid="sidebar-container"], :is(aside, nav):has(a:is([href="/new"], [href^="/chat/"]))"#
+            #"[data-testid="menu-sidebar"], [data-testid="sidebar"], [data-testid="sidebar-nav"], [data-testid="sidebar-container"], :is(aside, nav, [role="navigation"]):has(a:is([href="/new"], [href^="/chat/"], [href^="/project/"]))"#
         }
     }
 
@@ -320,6 +335,27 @@ enum WebAppearance {
         if service == .grok { return grokSidebar }
         let selector = sidebarSelector(for: service)
         let shell = ":is(\(selector)):not(:is(\(selector)) :is(\(selector)))"
+        let desktop = service == .gemini ? "" : #"""
+        @media (min-width: 768px) {
+            :where(\#(shell)) { position: relative; }
+            :root \#(shell) {
+                isolation: isolate;
+                background: transparent !important;
+                box-shadow: none !important;
+            }
+            :root \#(shell)::before {
+                \#(glassPanel)
+            }
+        }
+        /* Only clear structural backing layers. A history row may use the same color token. */
+        :root \#(shell) :is([data-sidebar="sidebar"], [data-slot="sidebar-inner"],
+            [data-testid="sidebar-content"], [data-testid="sidebar-nav"]),
+        :root \#(shell) :is(div.h-full, div.flex-1, header, footer, div:has(> nav)):is(
+                .bg-token-sidebar-surface-primary, .bg-token-bg-elevated-secondary, .bg-token-bg-primary,
+                .bg-bg-100, .bg-bg-200, .bg-bg-000, .bg-surface-sidebar) {
+            background: transparent !important;
+        }
+        """#
         return #"""
         :root { accent-color: var(--riai-accent); }
         :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
@@ -337,6 +373,7 @@ enum WebAppearance {
             background-color: transparent !important;
             scrollbar-width: thin;
         }
+        \#(desktop)
         /* The desktop panel sits next to the page. Only a floating drawer
            needs backdrop sampling. Keep text behind it out of the foreground. */
         @media (max-width: 767px) {

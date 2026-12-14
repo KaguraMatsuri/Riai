@@ -238,13 +238,15 @@ struct PageContent: View {
     let model: WorkspaceModel
     let session: BrowserSession
     let single: Bool
+    var draggingDivider = false
 
     var body: some View {
         let language = session.language
         ZStack {
             Color(nsColor: .textBackgroundColor)
             if !model.clearing {
-                BrowserSurface(view: session.view, model: model, service: session.service, single: single)
+                BrowserSurface(view: session.view, model: model, service: session.service, single: single,
+                               draggingDivider: draggingDivider)
             }
             if session.view == nil {
                 ProgressView(language.text(session.clearing ? .clearingSiteData : .opening))
@@ -302,11 +304,12 @@ private struct PageTitle: View {
     }
 }
 
-private struct BrowserSurface: NSViewRepresentable {
+struct BrowserSurface: NSViewRepresentable {
     let view: WKWebView?
     let model: WorkspaceModel
     let service: AIService
     let single: Bool
+    let draggingDivider: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Only one SwiftUI surface and one layout pass on a direct switch. WebKit
@@ -316,26 +319,61 @@ private struct BrowserSurface: NSViewRepresentable {
         var active: WKWebView?
         var service: AIService?
 
+        override var isFlipped: Bool { true }
+        private var pendingResize: Timer?
+        private var lastResize: CFTimeInterval = 0
+        var draggingDivider = false {
+            didSet { if oldValue && !draggingDivider { fitPage() } }
+        }
+
+        // Coalesce WebKit reflows while AppKit continues tracking the window edge.
         override func resizeSubviews(withOldSize oldSize: NSSize) {
-            if let active, active.frame != bounds { active.frame = bounds }
+            guard inLiveResize || draggingDivider else { fitPage(); return }
+            guard pendingResize == nil else { return }
+            let delay = lastResize + 1.0 / 30 - CACurrentMediaTime()
+            guard delay > 0 else { fitPage(); return }
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.fitPage() }
+            }
+            pendingResize = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        override func viewDidEndLiveResize() {
+            super.viewDidEndLiveResize()
+            fitPage()
+        }
+
+        private func fitPage() {
+            pendingResize?.invalidate()
+            pendingResize = nil
+            guard let active, active.superview === self, !bounds.isEmpty, active.frame != bounds else { return }
+            lastResize = CACurrentMediaTime()
+            active.frame = bounds
+        }
+
+        override func willRemoveSubview(_ subview: NSView) {
+            if subview === active { active = nil }
+            super.willRemoveSubview(subview)
         }
 
         func show(_ page: WKWebView?, service next: AIService, animate: Bool) {
             let previous = service
-            let warm = page?.superview === self
-            layer?.removeAnimation(forKey: "pageChange")
-            if let page {
-                if !warm { addSubview(page) }
-                if !bounds.isEmpty && page.frame != bounds { page.frame = bounds }
-                page.isHidden = false
-            }
-            active?.isHidden = true
+            let reattaching = page?.url != nil || page?.superview != nil
+            let outgoing = active
+            if let page, page.superview !== self { addSubview(page) }
             active = page
+            fitPage()
+            page?.isHidden = false
+            if outgoing !== page, outgoing?.superview === self { outgoing?.isHidden = true }
+            // A cold selection passes through nil before the new web view exists.
+            guard page != nil else { return }
             service = next
-            guard warm, animate, let previous, previous != next, window != nil else { return }
+            guard animate, previous != next, previous != nil || reattaching else { return }
             let order = AIService.allCases
-            guard let start = order.firstIndex(of: previous), let end = order.firstIndex(of: next) else { return }
-            let direction = start < end ? 1.0 : -1.0
+            let start = previous.flatMap { order.firstIndex(of: $0) } ?? 0
+            let end = order.firstIndex(of: next) ?? 0
+            let direction = start <= end ? 1.0 : -1.0
             let slide = CABasicAnimation(keyPath: "transform.translation.x")
             slide.fromValue = direction * 9
             slide.toValue = 0
@@ -359,6 +397,9 @@ private struct BrowserSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ host: Host, context: Context) {
+        // SwiftUI can keep an outgoing grid alive while the same page moves to a new host.
+        guard single == (model.order.count == 1), model.visible.contains(service) else { return }
+        host.draggingDivider = draggingDivider
         guard host.active !== view else { return }
         host.show(view, service: service, animate: single && !reduceMotion)
         if !single { context.coordinator.stop() }

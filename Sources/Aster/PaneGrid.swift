@@ -119,7 +119,7 @@ struct PaneGrid: View {
                             .opacity(multi ? 1 : 0)
                             .allowsHitTesting(multi)
                             .accessibilityHidden(!multi)
-                        PageContent(model: model, session: pane, single: false)
+                        PageContent(model: model, session: pane, single: false, draggingDivider: resizing != nil)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(width: frame.width, height: frame.height)

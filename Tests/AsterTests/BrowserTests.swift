@@ -52,6 +52,7 @@ struct BrowserTests {
         #expect(session.view === view)
         session.webViewWebContentProcessDidTerminate(view)
         #expect(session.failure != nil)
+        #expect(session.discardedPageURL?.absoluteString == "https://grok.com/c/third1")
         session.shutDown()
         #expect(session.view == nil)
         #expect(view.navigationDelegate == nil)

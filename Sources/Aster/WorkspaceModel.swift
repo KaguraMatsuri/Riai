@@ -73,7 +73,11 @@ final class WorkspaceModel {
         var next = layout
         update(&next)
         guard next.valid, next != layout else { return }
+        let previous = visible
         layout = next
+        for service in visible where !previous.contains(service) {
+            session(service).resumeDiscardedPage()
+        }
         defaults.set(try? PropertyListEncoder().encode(next), forKey: Self.layoutKey)
     }
 

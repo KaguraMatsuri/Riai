@@ -268,6 +268,23 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
 
+    // WKWebView can outlive its web process. Only reconstruct known GET routes
+    // when a discarded pane becomes visible. Never replay an OAuth callback.
+    var discardedPageURL: URL? {
+        guard case .processExited = pageFailure, let lastCommitted, blockedLoginHost == nil,
+              let view, signingIn[ObjectIdentifier(view)] == nil, !view.isLoading,
+              view.url == nil || view.url == lastCommitted else { return nil }
+        if lastCommitted == service.home || (service == .grok && lastCommitted == Site.imagine) {
+            return lastCommitted
+        }
+        return Site.item(lastCommitted)?.url
+    }
+
+    func resumeDiscardedPage() {
+        guard let target = discardedPageURL else { return }
+        view?.load(URLRequest(url: target))
+    }
+
     func retry() {
         if case .signIn = pageFailure { restartSignIn(); return }
         if blockedLoginHost != nil { restartSignIn(); return }

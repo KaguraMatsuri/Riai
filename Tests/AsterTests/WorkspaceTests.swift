@@ -286,7 +286,7 @@ extension WorkspaceTests {
             let glass = try await view.evaluateJavaScript("""
                 getComputedStyle(document.querySelector('[role=menu]')).boxShadow !== 'none' &&
                 getComputedStyle(document.querySelector('nav,aside,mat-sidenav'),
-                    location.host === 'grok.com' ? '::before' : null).backgroundImage !== 'none'
+                    location.host === 'grok.com' || (innerWidth >= 768 && location.host !== 'gemini.google.com') ? '::before' : null).backgroundImage !== 'none'
                 """)
             #expect(glass as? Bool == true, "Missing glass in \(site.rawValue)")
         }
@@ -805,7 +805,7 @@ extension WorkspaceTests {
                 getComputedStyle(row).backgroundColor === 'rgb(238, 238, 238)' &&
                 [...row.children].every(item => getComputedStyle(item).backgroundColor === 'rgba(0, 0, 0, 0)')) &&
             getComputedStyle(document.querySelector('[role=menu]')).boxShadow !== 'none' &&
-            getComputedStyle(document.querySelector('aside')).backgroundImage !== 'none'
+            getComputedStyle(document.querySelector('aside'), '::before').backgroundImage !== 'none'
             """)
         #expect(result as? Bool == true)
         for id in ["pin", "more"] {
@@ -1139,5 +1139,68 @@ extension WorkspaceTests {
         #expect(choices == [.claude] && indicator.frame == buttons[1].frame)
         #expect(buttons.map(\.frame) == originalFrames)
         #expect(buttons.map(\.title) == services.map(\.rawValue))
+    }
+}
+
+extension WorkspaceTests {
+    @Test func rapidResizeAndReparentKeepOnlyTheCurrentHostInControl() async throws {
+        _ = NSApplication.shared
+        let host = BrowserSurface.Host(frame: CGRect(x: 0, y: 0, width: 980, height: 700))
+        host.wantsLayer = true
+        let web = WKWebView()
+        host.show(web, service: .grok, animate: false)
+        host.draggingDivider = true
+        var updates = 0
+        var lastFrame = web.frame
+        for width in 981...1100 {
+            host.setFrameSize(CGSize(width: width, height: 700))
+            try await Task.sleep(for: .milliseconds(8))
+            if web.frame != lastFrame {
+                lastFrame = web.frame
+                updates += 1
+            }
+        }
+        print("120 resize events at 8 ms intervals, visible WebKit frame changes", updates)
+        #expect(updates > 0 && updates < 100)
+        try await wait { web.frame == host.bounds }
+        host.setFrameSize(CGSize(width: 1120, height: 720))
+        host.draggingDivider = false
+        #expect(web.frame == host.bounds)
+        let other = BrowserSurface.Host(frame: CGRect(x: 0, y: 0, width: 540, height: 470))
+        other.show(web, service: .grok, animate: false)
+        host.setFrameSize(CGSize(width: 420, height: 370))
+        host.show(nil, service: .claude, animate: true)
+        #expect(web.frame == other.bounds && !web.isHidden)
+        host.show(WKWebView(), service: .claude, animate: true)
+        #expect(host.layer?.animation(forKey: "pageChange") != nil)
+    }
+
+    @Test func desktopGlassRecoversWhenPageStylesAreReplaced() async throws {
+        for service in [AIService.chatGPT, .claude] {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: service, enabled: true, accent: "#ee44aa")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                     forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1060, height: 680), configuration: config)
+            let label = service == .chatGPT ? "id=ds-sidebar" : "data-testid=menu-sidebar"
+            web.loadHTMLString("""
+                <title>Sidebar</title><aside \(label)><div class="h-full bg-bg-100 bg-token-sidebar-surface-primary"
+                style="background:red"><nav><a href="/new">New</a></nav></div></aside>
+                """, baseURL: service.home)
+            try await wait { web.title == "Sidebar" && !web.isLoading }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                  document.querySelector('#riai-glass-style').remove();
+                  window.dispatchEvent(new Event('pageshow'));
+                  const glass = getComputedStyle(document.querySelector('aside'), '::before');
+                  return glass.backgroundImage.includes('gradient') && glass.borderRadius === '23px'
+                    && glass.boxShadow !== 'none' && glass.pointerEvents === 'none'
+                    && getComputedStyle(document.querySelector('aside > div')).backgroundColor === 'rgba(0, 0, 0, 0)'
+                    && document.querySelectorAll('#riai-sidebar-controls').length === 1;
+                })()
+                """)
+            #expect(result as? Bool == true, "Glass recovery for \(service.rawValue)")
+        }
     }
 }

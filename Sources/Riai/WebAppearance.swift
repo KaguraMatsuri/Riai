@@ -38,8 +38,10 @@ enum WebAppearance {
             const events = globalThis.riaiStyleEvents = new AbortController();
             // The isolated world belongs to this document and this pane.
             let recentControl;
-            globalThis.riaiToggleSidebar = async () => {
+            globalThis.riaiToggleSidebar = () => {
                 if (!(\#(pageCheck(service)))) return false;
+                // Two outstanding toggles on the same page cancel each other.
+                if (globalThis.riaiCancelPendingSidebar?.()) return true;
                 \#(toggle(for: service))
             };
             const nodes = [];
@@ -150,22 +152,34 @@ enum WebAppearance {
     private static let geminiAppPromotion = #"""
     const topBar = 'header,[role=banner],bard-header,top-bar-actions,.top-bar-actions,.top-bar,.app-header';
     const promotion = /^(?:(?:get|download) (?:the )?(?:gemini )?app|取得應用程式|下載應用程式|获取应用|下载应用|アプリを入手|App herunterladen|Obtener la aplicación|Hämta appen|Λήψη εφαρμογής)$/i;
+    const excluded = 'message-content,model-response,user-query,[role=dialog]';
     const checkButton = el => {
-        if (!el.closest(topBar) || el.closest('message-content,model-response,user-query,[role=dialog]')) return;
+        if (el.closest(excluded)) return;
         const matches = [el.getAttribute('aria-label'), el.textContent, el.querySelector(".mdc-button__label")?.textContent]
             .some(text => text && promotion.test(text.trim()));
         el.toggleAttribute('data-riai-app-promotion', matches);
     };
     const buttons = 'button,a,[role=button]';
-    const scan = node => {
-        const button = node.parentElement?.closest(buttons);
-        if (button) checkButton(button);
-        if (node.nodeType !== 1 || node.closest('model-response,user-query,message-content')) return;
+    const scanButtons = node => {
         if (node.matches(buttons)) checkButton(node);
         node.querySelectorAll(buttons).forEach(checkButton);
     };
+    // Streaming responses add many descendants. Inspect button text only
+    // inside a header, including headers replaced during client navigation.
+    const scan = node => {
+        if (node.nodeType !== 1 || !node.isConnected || node.closest(excluded)) return;
+        if (node.closest(topBar)) scanButtons(node);
+        else node.querySelectorAll(topBar).forEach(scanButtons);
+    };
     const observer = new MutationObserver(records => {
-        for (const record of records) record.addedNodes.forEach(scan);
+        for (const {target, addedNodes} of records) {
+            if (target.nodeType === 1) {
+                if (target.closest(excluded)) continue;
+                const button = target.closest(buttons);
+                if (button && button.closest(topBar)) checkButton(button);
+            }
+            addedNodes.forEach(scan);
+        }
     });
     observer.observe(document, {childList:true, subtree:true});
     if (document.documentElement) scan(document.documentElement);
@@ -174,7 +188,7 @@ enum WebAppearance {
 
     private static func controlStyle(for service: AIService) -> String {
         let wrapper = service == .grok
-            ? #", [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child)"# : ""
+            ? #", [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child:not([data-riai-measure]))"# : ""
         let promotion = service == .gemini ? #"""
         :root :is([data-riai-app-promotion], get-app-button, download-app-button,
             [data-test-id="get-app-button"], [data-test-id="get-the-app-button"],
@@ -185,7 +199,7 @@ enum WebAppearance {
         """# : ""
         return #"""
         \#(promotion)
-        :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"])\#(wrapper) {
+        :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"],[data-riai-measure])\#(wrapper) {
             display: none !important;
         }
         """#
@@ -639,13 +653,12 @@ enum WebAppearance {
     """#
 
     private static let sidebarClick = #"""
-    // Look through our display override without yielding a frame. Website
-    // rules still determine which of its desktop/mobile buttons is usable.
-    const measureControls = read => {
-        const sheet = document.getElementById('riai-sidebar-controls')?.sheet;
-        if (!sheet || sheet.disabled) return read();
-        sheet.disabled = true;
-        try { return read(); } finally { sheet.disabled = false; }
+    // Exempt just the candidates from our display rule during this JS task.
+    // Disabling the entire sheet invalidates styles throughout long conversations.
+    const measureControls = (candidates, read) => {
+        for (const el of candidates) el.setAttribute('data-riai-measure','');
+        try { return read(candidates); }
+        finally { for (const el of candidates) el.removeAttribute('data-riai-measure'); }
     };
     // Reuse only a two-way switch during the current burst. Drawer openers
     // and close buttons can coexist, so always resolve those from the page.
@@ -690,6 +703,41 @@ enum WebAppearance {
         }
         recentControl = null;
     }
+    // At most one outstanding action per document. Re-resolve the current
+    // control when the site finishes hydrating or unlocks it after a click.
+    const waitForControl = find => {
+        const page = location.href;
+        let pending, timeout;
+        const cancel = () => {
+            clearTimeout(pending);
+            clearTimeout(timeout);
+            changes.disconnect();
+            removeEventListener('pagehide', cancel);
+            signal.removeEventListener('abort', cancel);
+            delete globalThis.riaiCancelPendingSidebar;
+            return location.href === page;
+        };
+        const check = (final = false) => {
+            clearTimeout(pending);
+            pending = null;
+            if (location.href !== page) return cancel();
+            const button = find();
+            if (!button?.isConnected) {
+                if (final) cancel();
+                return;
+            }
+            cancel();
+            clickSidebar(button);
+        };
+        const changes = new MutationObserver(() => { pending ??= setTimeout(check, 16); });
+        changes.observe(document.documentElement, {subtree:true, childList:true, attributes:true,
+            attributeFilter:['disabled','aria-disabled','aria-hidden','hidden','inert','aria-label','aria-controls']});
+        globalThis.riaiCancelPendingSidebar = cancel;
+        addEventListener('pagehide', cancel);
+        signal.addEventListener('abort', cancel);
+        timeout = setTimeout(() => check(true), 1200);
+        return true;
+    };
     """#
 
     // Desktop rails and narrow drawers can both be mounted. Choose the visible
@@ -729,7 +777,6 @@ enum WebAppearance {
         return #"""
         \#(sidebarClick)
         const panel = ':is(\#(sidebarSelector(for: service)))';
-        globalThis.riaiCancelPendingSidebar?.();
         if (globalThis.riaiCloseDrawer) {
             globalThis.riaiCloseDrawer(false, true);
             return true;
@@ -737,8 +784,7 @@ enum WebAppearance {
         if (globalThis.riaiRestoreRail?.()) return true;
         const buttons = 'button, [role="button"]';
         const visible = el => {
-            if (!el || el.matches(':disabled,[aria-disabled=true]') ||
-                el.closest('[inert],[hidden]') || el.parentElement?.closest('[aria-hidden=true]')) return false;
+            if (!el || el.closest('[inert],[hidden]') || el.parentElement?.closest('[aria-hidden=true]')) return false;
             const box = el.getBoundingClientRect();
             return box.width > 0 && box.height > 0 && box.left < innerWidth && box.right > 0 &&
                 box.top < innerHeight && box.bottom > 0 && getComputedStyle(el).visibility === 'visible';
@@ -753,11 +799,18 @@ enum WebAppearance {
             /^(?:άνοιγμα|κλείσιμο) πλαϊνής (?:στήλης|γραμμής)$/i
         ];
         const inDrawer = button => button.closest(panel) || button.closest('aside,[role=dialog],dialog');
-        const findControl = () => measureControls(() => {
+        let disabled = false;
+        const available = button => {
+            if (!visible(button)) return false;
+            if (!button.matches(':disabled,[aria-disabled=true]')) return true;
+            disabled = true;
+            return false;
+        };
+        const findControl = () => measureControls(document.querySelectorAll('\#(controls)'), candidates => {
             let opener;
-            for (const el of document.querySelectorAll('\#(controls)')) {
+            for (const el of candidates) {
                 const button = el.matches(buttons) ? el : el.querySelector(buttons);
-                if (!visible(button)) continue;
+                if (!available(button)) continue;
                 if (inDrawer(button)) return button;
                 opener ??= button;
             }
@@ -768,55 +821,27 @@ enum WebAppearance {
                 const label = (button.getAttribute('aria-label') || button.title || '').trim();
                 if (!(id && document.getElementById(id)?.matches(panel)) &&
                     !sidebarLabels.some(pattern => pattern.test(label))) continue;
-                if (!visible(button) || (button.tabIndex === -1 && !button.querySelector('svg,mat-icon'))) continue;
+                if (!available(button) || (button.tabIndex === -1 && !button.querySelector('svg,mat-icon'))) continue;
                 if (inDrawer(button)) return button;
                 opener ??= button;
             }
             return opener;
         });
-        // Only wait after a user action. A later click or navigation cancels
-        // the delayed request, so it cannot toggle the next conversation.
-        const page = location.href;
-        let button = findControl();
-        \#(service == .chatGPT ? compactChatSidebar : "")
-        if (!button && (innerWidth < 768 || !document.querySelector(panel))) {
-            // Hydration sometimes replaces or enables the button after the
-            // page commits. Listen only during this request and coalesce bursts.
-            button = await new Promise(resolve => {
-                let pending, timeout;
-                const finish = value => {
-                    clearTimeout(pending);
-                    clearTimeout(timeout);
-                    changes.disconnect();
-                    delete globalThis.riaiCancelPendingSidebar;
-                    resolve(value);
-                };
-                const check = () => {
-                    pending = null;
-                    if (location.href !== page) return finish(null);
-                    const ready = findControl();
-                    if (ready) finish(ready);
-                };
-                const changes = new MutationObserver(() => { pending ??= setTimeout(check, 16); });
-                changes.observe(document.documentElement, {subtree:true, childList:true, attributes:true,
-                    attributeFilter:['disabled','aria-disabled','aria-hidden','hidden','inert','aria-label','aria-controls']});
-                globalThis.riaiCancelPendingSidebar = () => finish(null);
-                pending = setTimeout(check, 40);
-                timeout = setTimeout(() => finish(location.href === page ? findControl() : null), 1200);
-            });
-            if (!button || page !== location.href || !button.isConnected) return false;
-        }
+        const button = findControl();
         if (button) {
             clickSidebar(button);
             return true;
         }
+        if (document.documentElement.hasAttribute('data-riai-toggling')) return waitForControl(findControl);
+        \#(service == .chatGPT ? compactChatSidebar : "")
+        if (disabled || innerWidth < 768 || !document.querySelector(panel)) return waitForControl(findControl);
 
         // Some signed-out desktop pages have a permanent rail with no usable
         // switch. Fold only a left-hand rail, never a modal or a mobile drawer.
         if (innerWidth < 768 || document.querySelector('[aria-modal=true],dialog[open]')) return false;
         let rail = [...document.querySelectorAll(panel)].find(el => {
             const rect = el.getBoundingClientRect();
-            return visible(el) && rect.left >= 0 && rect.left < 40 && rect.width < innerWidth / 2 &&
+            return available(el) && rect.left >= 0 && rect.left < 40 && rect.width < innerWidth / 2 &&
                 rect.height > innerHeight * 0.6 && !el.querySelector('main,[role=main]');
         });
         if (!rail) return false;
@@ -885,10 +910,10 @@ enum WebAppearance {
     // offscreen drawer while leaving the header button disabled. Dismiss
     // the temporary drawer when the website takes ownership or the size changes.
     private static let compactChatSidebar = #"""
-    if (!button && innerWidth < 768 && !document.querySelector('[aria-modal=true],dialog[open]')) {
+    if (innerWidth < 768 && !document.querySelector('[aria-modal=true],dialog[open]')) {
         const opener = document.querySelector('header button[aria-controls~="ds-sidebar"]:disabled');
         const drawer = document.querySelector('aside#ds-sidebar');
-        if (opener && drawer && measureControls(() => opener.getBoundingClientRect().width > 0) &&
+        if (opener && drawer && measureControls([opener], () => opener.getBoundingClientRect().width > 0) &&
             !drawer.closest('[hidden],[aria-hidden=true]') && !drawer.parentElement.closest('[inert]') &&
             drawer.querySelector('a[href]:not([aria-disabled=true])') &&
             getComputedStyle(drawer).position === 'fixed' && drawer.getBoundingClientRect().right <= 1 &&
@@ -941,15 +966,19 @@ enum WebAppearance {
     }
     """#
 
-    private static let grokToggle = shellControl + #"""
-
+    private static let grokToggle = #"""
     \#(sidebarClick)
-    const button = measureControls(() => {
+    const findControl = () => {
+        \#(shellControl)
         const primary = chrome?.querySelector('\#(sidebarToggle)');
-        if (primary && available(primary)) return primary;
-        return [...shell.querySelectorAll('\#(controlSelector(for: .grok))')].find(available);
-    });
-    if (button) clickSidebar(button);
+        if (primary && enabled(primary) && measureControls([primary], () => available(primary))) return primary;
+        const candidates = [...shell.querySelectorAll('\#(controlSelector(for: .grok))')].filter(enabled);
+        return measureControls(candidates, list => list.find(available));
+    };
+    const button = findControl();
+    if (!button) return waitForControl(findControl);
+    clickSidebar(button);
+    return true;
     """#
 
     static let search = shellControl + #"""

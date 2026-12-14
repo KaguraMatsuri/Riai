@@ -404,6 +404,75 @@ extension WorkspaceTests {
         }
     }
 
+    @Test func sidebarBurstsWhileDisabledKeepOnlyTheOutstandingToggle() async throws {
+        _ = NSApplication.shared
+        for (service, control, panel) in [
+            (AIService.grok, "aria-controls=app-sidebar aria-keyshortcuts='Meta+B'", "id=app-sidebar"),
+            (.chatGPT, "data-testid=sidebar-toggle-button", "id=ds-sidebar"),
+            (.gemini, "data-test-id=side-nav-menu-button", "data-test-id=side-nav"),
+            (.claude, "data-testid=sidebar-toggle", "data-testid=menu-sidebar")
+        ] {
+            let pane = BrowserSession(service: service, dataStore: .nonPersistent())
+            pane.start(at: nil)
+            defer { pane.shutDown() }
+            let web = try #require(pane.view)
+            web.frame = CGRect(x: 0, y: 0, width: 1100, height: 700)
+            web.loadHTMLString("""
+                <title>Ready</title>
+                <style>body{margin:0;display:flex}aside{width:240px;height:100vh}main{flex:1}</style>
+                <aside \(panel)><nav><a href="/">History</a></nav></aside>
+                <main><header data-app-shell><div data-leading-chrome>
+                <button \(control) onclick="hits++;document.body.classList.toggle('open');
+                    if (hits === 1) this.setAttribute(lock, 'true')">Toggle</button>
+                </div></header></main>
+                """, baseURL: service.home)
+            try await wait { pane.canToggleSidebar && web.title == "Ready" && !web.isLoading }
+            func waitForUnlock() async throws {
+                let settled = try await web.callAsyncJavaScript("""
+                    for (let i = 0; i < 80 && globalThis.riaiCancelPendingSidebar; ++i)
+                        await new Promise(resolve => setTimeout(resolve, 10));
+                    return !globalThis.riaiCancelPendingSidebar && !document.querySelector('[data-riai-measure]');
+                    """, arguments: [:], in: nil, contentWorld: .defaultClient)
+                #expect(settled as? Bool == true)
+            }
+            for width in [540, 1100] {
+                web.frame.size.width = CGFloat(width)
+                for count in 1...6 {
+                    _ = try await web.evaluateJavaScript("""
+                        window.hits=0; window.lock='\(width == 540 ? "disabled" : "aria-disabled")';
+                        document.body.classList.remove('open')
+                        """)
+                    for _ in 0..<count { pane.toggleSidebar() }
+                    let before = try await web.evaluateJavaScript("""
+                        hits === 1 && !document.querySelector('[data-riai-fold],[data-riai-drawer]')
+                        """)
+                    #expect(before as? Bool == true)
+                    _ = try await web.evaluateJavaScript("""
+                        { const old = document.querySelector('button');
+                          const next = \(count > 3 ? "old.cloneNode(true)" : "old");
+                          if (next !== old) old.replaceWith(next);
+                          next.removeAttribute(lock); }
+                        """)
+                    try await waitForUnlock()
+                    let result = try await web.evaluateJavaScript("""
+                        hits === \(count.isMultiple(of: 2) ? 2 : 1) &&
+                        document.body.classList.contains('open') === \(count % 2 == 1) &&
+                        document.querySelector('button').offsetWidth === 0 &&
+                        !document.querySelector('[data-riai-fold],[data-riai-drawer]')
+                        """)
+                    #expect(result as? Bool == true, "\(service) \(width) × \(count)")
+                }
+            }
+            _ = try await web.evaluateJavaScript("hits=0; document.querySelector('button').disabled=true")
+            pane.toggleSidebar()
+            _ = try await web.evaluateJavaScript("""
+                location.hash='another-chat'; document.querySelector('button').disabled=false
+                """)
+            try await waitForUnlock()
+            #expect(try await web.evaluateJavaScript("hits") as? Int == 0)
+        }
+    }
+
     @Test func sidebarTargetsOnlyTheVisibleControlInItsOwnPane() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
@@ -1248,6 +1317,17 @@ extension WorkspaceTests {
                 })()
                 """)
             #expect(ok as? Bool == true, "Incorrect glass on \(service.rawValue)")
+            if service == .gemini {
+                _ = try await web.evaluateJavaScript("""
+                    document.querySelector('header').outerHTML =
+                        '<div><header><button id="late"><span>Get the app</span></button></header></div>';
+                    document.querySelector('main').innerHTML =
+                        '<model-response><header><button id="quote">Get the app</button></header></model-response>'
+                    """)
+                #expect(try await web.evaluateJavaScript("late.offsetWidth === 0 && quote.offsetWidth > 0") as? Bool == true)
+                _ = try await web.evaluateJavaScript("late.querySelector('span').textContent = 'Changed'")
+                #expect(try await web.evaluateJavaScript("late.offsetWidth > 0") as? Bool == true)
+            }
         }
     }
 }

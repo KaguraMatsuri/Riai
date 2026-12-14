@@ -1150,19 +1150,14 @@ extension WorkspaceTests {
         let web = WKWebView()
         host.show(web, service: .grok, animate: false)
         host.draggingDivider = true
-        var updates = 0
-        var lastFrame = web.frame
         for width in 981...1100 {
+            let original = web.frame
+            host.setFrameSize(CGSize(width: CGFloat(width) - 0.5, height: 700))
             host.setFrameSize(CGSize(width: width, height: 700))
-            try await Task.sleep(for: .milliseconds(8))
-            if web.frame != lastFrame {
-                lastFrame = web.frame
-                updates += 1
-            }
+            #expect(web.frame == original)
+            host.layoutSubtreeIfNeeded()
+            #expect(web.frame == host.bounds)
         }
-        print("120 resize events at 8 ms intervals, visible WebKit frame changes", updates)
-        #expect(updates > 0 && updates < 100)
-        try await wait { web.frame == host.bounds }
         host.setFrameSize(CGSize(width: 1120, height: 720))
         host.draggingDivider = false
         #expect(web.frame == host.bounds)

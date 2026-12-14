@@ -320,23 +320,23 @@ struct BrowserSurface: NSViewRepresentable {
         var service: AIService?
 
         override var isFlipped: Bool { true }
-        private var pendingResize: Timer?
-        private var lastResize: CFTimeInterval = 0
         var draggingDivider = false {
             didSet { if oldValue && !draggingDivider { fitPage() } }
         }
 
-        // Coalesce WebKit reflows while AppKit continues tracking the window edge.
+        // AppKit coalesces changes within a layout pass. Use its display cadence
+        // so the web view never has to wait for an independent resize timer.
         override func resizeSubviews(withOldSize oldSize: NSSize) {
-            guard inLiveResize || draggingDivider else { fitPage(); return }
-            guard pendingResize == nil else { return }
-            let delay = lastResize + 1.0 / 30 - CACurrentMediaTime()
-            guard delay > 0 else { fitPage(); return }
-            let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.fitPage() }
+            if inLiveResize || draggingDivider {
+                needsLayout = true
+            } else {
+                fitPage()
             }
-            pendingResize = timer
-            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        override func layout() {
+            super.layout()
+            fitPage()
         }
 
         override func viewDidEndLiveResize() {
@@ -345,10 +345,7 @@ struct BrowserSurface: NSViewRepresentable {
         }
 
         private func fitPage() {
-            pendingResize?.invalidate()
-            pendingResize = nil
             guard let active, active.superview === self, !bounds.isEmpty, active.frame != bounds else { return }
-            lastResize = CACurrentMediaTime()
             active.frame = bounds
         }
 

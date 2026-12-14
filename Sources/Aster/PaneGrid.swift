@@ -178,10 +178,15 @@ struct PaneGrid: View {
     }
 
     private func divider(_ rect: CGRect, column: Bool, size: CGSize) -> some View {
-        func position(_ location: CGPoint) -> CGPoint {
+        func position(_ translation: CGSize) -> CGPoint {
+            // Measure from the rendered divider even when the saved ratio was clamped.
+            let initial = PaneFrames(size: size, count: model.visible.count, stacked: model.stacked, split: model.split)
             var next = model.split
-            if column { next.x = min(1, max(0, location.x / max(size.width, 1))) }
-            else { next.y = min(1, max(0, location.y / max(size.height, 1))) }
+            if column, let start = initial.column {
+                next.x = min(1, max(0, (start.midX + translation.width) / max(size.width, 1)))
+            } else if !column, let start = initial.row {
+                next.y = min(1, max(0, (start.midY + translation.height) / max(size.height, 1)))
+            }
             return next
         }
         return Capsule().fill(.secondary.opacity(0.38))
@@ -196,8 +201,11 @@ struct PaneGrid: View {
                 if column { model.split.x = 0.5 } else { model.split.y = 0.5 }
             }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("panes"))
-                .updating($resizing) { event, state, _ in state = position(event.location) }
-                .onEnded { event in model.split = position(event.location) })
+                .updating($resizing) { event, state, transaction in
+                    transaction.disablesAnimations = true
+                    state = position(event.translation)
+                }
+                .onEnded { event in model.split = position(event.translation) })
             .position(x: rect.midX, y: rect.midY)
     }
 }

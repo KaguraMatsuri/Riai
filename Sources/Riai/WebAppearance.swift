@@ -37,7 +37,8 @@ enum WebAppearance {
             globalThis.riaiStyleEvents?.abort();
             const events = globalThis.riaiStyleEvents = new AbortController();
             // The isolated world belongs to this document and this pane.
-            let recentControl;
+            let recentControl, foldStyle;
+            \#(service == .grok ? "" : controlLookup(for: service))
             globalThis.riaiToggleSidebar = () => {
                 if (!(\#(pageCheck(service)))) return false;
                 // Two outstanding toggles on the same page cancel each other.
@@ -125,7 +126,7 @@ enum WebAppearance {
 
     // Keep the website's native handlers and responsive variants in the DOM.
     // The native toolbar owns this control even if glass styling is turned off.
-    private static func namedControls(for service: AIService) -> String {
+    private static func controlLabels(for service: AIService) -> [String] {
         var labels = [
             "Open sidebar", "Close sidebar", "Toggle sidebar", "Expand sidebar", "Collapse sidebar",
             "Show sidebar", "Hide sidebar", "Open side navigation", "Close side navigation",
@@ -143,7 +144,11 @@ enum WebAppearance {
         if service == .gemini {
             labels += ["Main menu", "主菜单", "主選單", "メインメニュー", "Hauptmenü", "Menú principal", "Huvudmeny", "Κύριο μενού"]
         }
-        let named = labels.map { #"[aria-label="\#($0)" i], [title="\#($0)" i]"# }.joined(separator: ",")
+        return labels
+    }
+
+    private static func namedControls(for service: AIService) -> String {
+        let named = controlLabels(for: service).map { #"[aria-label="\#($0)" i], [title="\#($0)" i]"# }.joined(separator: ",")
         // A full-window, iconless dismissal target must continue receiving clicks.
         return #":is(button,[role="button"]):is(\#(named)):not([tabindex="-1"]:not(:has(svg,mat-icon)))"#
     }
@@ -199,6 +204,7 @@ enum WebAppearance {
         """# : ""
         return #"""
         \#(promotion)
+        \#(service == .chatGPT ? compactDrawerStyle : "")
         :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"],[data-riai-measure])\#(wrapper) {
             display: none !important;
         }
@@ -524,7 +530,9 @@ enum WebAppearance {
         }
         return underlay + #"""
 
-        :root :is(
+        /* Skip ordinary history text and icons before testing complex action
+           selectors. :where keeps the site's cascade unchanged. */
+        :root :where(button,a[href],[data-testid],[data-test-id],[data-octane-navigation-item],[data-mobile-auth-entry-point]):is(
             \#(actions),
             :is(dialog,[role="dialog"],[role="alertdialog"],.mat-mdc-dialog-surface)
                 :is(footer, [data-slot="dialog-footer"], [mat-dialog-actions], .mat-mdc-dialog-actions) button,
@@ -556,7 +564,9 @@ enum WebAppearance {
     // Angular CDK can use an HTML popover as a viewport-sized positioning
     // box. Only its menu gets glass, including during the opening transition.
     private static let surface = #"""
-    :is(
+    :where(dialog,[role],[aria-modal],[popover],[data-sonner-toast],[data-slot],[data-side],[data-testid],
+        [data-radix-menu-content],[data-radix-select-content],.mat-mdc-menu-panel,.mat-mdc-select-panel,
+        .mat-mdc-dialog-surface,.mat-mdc-tooltip-surface):is(
         dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"],
         [role="menu"], [role="tooltip"], [popover], [data-sonner-toast],
         [data-slot="popover-content"], [data-slot="hover-card-content"], [data-slot="dropdown-menu-content"],
@@ -742,25 +752,28 @@ enum WebAppearance {
 
     // Desktop rails and narrow drawers can both be mounted. Choose the visible
     // control on demand. A static desktop rail can also be folded with CSS.
-    private static func controlSelector(for service: AIService) -> String {
+    private static let chatGlyphs = ##"use[href$="#ds-minimize"],use[href$="#ds-sidebar"],use[href$="#sidebar-close"],svg[data-icon="panel-left"],svg.lucide-panel-left-close"##
+    private static let chatSearch = #"[data-octane-navigation-item="search_chats"],[data-testid="sidebar-search-button"],button[aria-label="搜索聊天"],button[aria-label="Search chats" i]"#
+
+    private static func controlSelector(for service: AIService, directOnly: Bool = false) -> String {
         switch service {
         case .grok:
             return #"[data-leading-chrome] \#(sidebarToggle), button[aria-controls="app-sidebar"], button[aria-expanded]:has(use[href$="-layout-sidebar-left"])"#
         case .chatGPT:
             // The compact drawer may be portalled outside #ds-sidebar. Match
             // its minimize glyph or the icon paired with Search, not the backdrop.
-            return #"""
+            let direct = #"""
             [aria-controls~="ds-sidebar"], [aria-controls~="stage-slideover-sidebar"],
             [data-testid="sidebar-toggle-button"], [data-testid="open-sidebar-button"], [data-testid="close-sidebar-button"],
             [data-testid="sidebar-close-button"], [data-testid="sidebar-open-button"], [data-testid="sidebar-toggle"],
             button[data-testid="sidebar-button"], button[data-testid="sidebar-mobile-close-button"],
-            button[data-sidebar-toggle], button[data-sidebar="trigger"], button[data-slot="sidebar-trigger"],
-            :is(aside,nav,header,[role="dialog"],#stage-slideover-sidebar,[data-slot="sidebar"]) button:has(
-                use[href$="#ds-minimize"],use[href$="#ds-sidebar"],use[href$="#sidebar-close"],
-                svg[data-icon="panel-left"],svg.lucide-panel-left-close),
+            button[data-sidebar-toggle], button[data-sidebar="trigger"], button[data-slot="sidebar-trigger"]
+            """#.replacingOccurrences(of: "\n", with: " ")
+            if directOnly { return direct }
+            return direct + #"""
+            , :is(aside,nav,header,[role="dialog"],#stage-slideover-sidebar,[data-slot="sidebar"]) button:has(\#(chatGlyphs)),
             :is(aside,#ds-sidebar,#stage-slideover-sidebar,[data-slot="sidebar"],[data-testid="sidebar"],
-                [role="dialog"]:has(nav)) :is([data-octane-navigation-item="search_chats"],
-                [data-testid="sidebar-search-button"],button[aria-label="搜索聊天"],button[aria-label="Search chats" i])
+                [role="dialog"]:has(nav)) :is(\#(chatSearch))
                 + button:last-child:not([aria-haspopup],[data-testid]):is(:not([aria-label]),
                     [aria-label="Close" i],[aria-label="关闭"],[aria-label="關閉"],[aria-label="閉じる"]):has(svg)
             """#.replacingOccurrences(of: "\n", with: " ")
@@ -771,9 +784,35 @@ enum WebAppearance {
         }
     }
 
+    // Narrow the candidate list before checking translated labels and :has().
+    // Running those full selectors against every message action was the bulk
+    // of the click cost on long ChatGPT pages. Preserve the original DOM order.
+    private static func controlLookup(for service: AIService) -> String {
+        let labels = controlLabels(for: service).map { String(reflecting: $0.lowercased()) }.joined(separator: ",")
+        let glyphs = service == .chatGPT ? #"""
+            const include = button => {
+                if (button?.matches('\#(controlSelector(for: .chatGPT))')) found.add(button);
+            };
+            for (const icon of document.querySelectorAll('\#(chatGlyphs)')) include(icon.closest('button'));
+            for (const search of document.querySelectorAll('\#(chatSearch)')) include(search.nextElementSibling);
+            """# : ""
+        return #"""
+        const names = new Set([\#(labels)]);
+        const controls = () => {
+            const found = new Set(document.querySelectorAll('\#(controlSelector(for: service, directOnly: true))'));
+            \#(glyphs)
+            for (const el of document.querySelectorAll(':is(button,[role="button"]):is([aria-label],[title])')) {
+                if ((names.has(el.getAttribute('aria-label')?.toLowerCase()) ||
+                     names.has(el.getAttribute('title')?.toLowerCase())) &&
+                    el.matches('\#(namedControls(for: service))')) found.add(el);
+            }
+            return [...found].sort((a,b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+        };
+        """#
+    }
+
     private static func toggle(for service: AIService) -> String {
         if service == .grok { return grokToggle }
-        let controls = controlSelector(for: service) + ", " + namedControls(for: service)
         return #"""
         \#(sidebarClick)
         const panel = ':is(\#(sidebarSelector(for: service)))';
@@ -806,7 +845,7 @@ enum WebAppearance {
             disabled = true;
             return false;
         };
-        const findControl = () => measureControls(document.querySelectorAll('\#(controls)'), candidates => {
+        const findControl = () => measureControls(controls(), candidates => {
             let opener;
             for (const el of candidates) {
                 const button = el.matches(buttons) ? el : el.querySelector(buttons);
@@ -834,12 +873,18 @@ enum WebAppearance {
         }
         if (document.documentElement.hasAttribute('data-riai-toggling')) return waitForControl(findControl);
         \#(service == .chatGPT ? compactChatSidebar : "")
-        if (disabled || innerWidth < 768 || !document.querySelector(panel)) return waitForControl(findControl);
+        if (innerWidth < 768) return waitForControl(findControl);
+        // The ChatGPT guest desktop ships a fixed history and shortcut rail
+        // with permanently disabled buttons. Its controls never unlock on tap.
+        \#(service == .chatGPT ? guestDesktopRail : "const guestRail = null;")
+        if (disabled && !guestRail) return waitForControl(findControl);
+        const panels = guestRail ? [guestRail] : document.querySelectorAll(panel);
+        if (!panels.length) return waitForControl(findControl);
 
         // Some signed-out desktop pages have a permanent rail with no usable
         // switch. Fold only a left-hand rail, never a modal or a mobile drawer.
-        if (innerWidth < 768 || document.querySelector('[aria-modal=true],dialog[open]')) return false;
-        let rail = [...document.querySelectorAll(panel)].find(el => {
+        if (document.querySelector('[aria-modal=true],dialog[open]')) return false;
+        let rail = [...panels].find(el => {
             const rect = el.getBoundingClientRect();
             return available(el) && rect.left >= 0 && rect.left < 40 && rect.width < innerWidth / 2 &&
                 rect.height > innerHeight * 0.6 && !el.querySelector('main,[role=main]');
@@ -860,9 +905,8 @@ enum WebAppearance {
                  (s.position === 'fixed' && Math.abs(parseFloat(s.left) - width) < 2));
         });
         const desktop = matchMedia('(min-width:768px)');
-        const css = document.createElement('style');
-        css.id = 'riai-fold-style';
-        css.textContent = `@media (min-width:768px) {
+        const css = foldStyle ??= document.createElement('style');
+        const rules = `@media (min-width:768px) {
             [data-riai-fold="closed"] {
                 ${floating ? 'translate:-100% 0' : 'margin-inline-start:-' + width + 'px'} !important;
                 pointer-events:none !important; visibility:hidden !important;
@@ -881,17 +925,26 @@ enum WebAppearance {
             rail.setAttribute('data-riai-fold', value);
             for (const el of content) el.setAttribute('data-riai-fold-content', value);
         };
-        let timer;
+        let timer, takeover;
         const reset = () => {
             clearTimeout(timer);
+            takeover?.disconnect();
             rail.removeAttribute('data-riai-fold');
             for (const el of content) el.removeAttribute('data-riai-fold-content');
-            css.remove();
             desktop.removeEventListener('change', reset);
             delete globalThis.riaiRestoreRail;
         };
+        if (guestRail) {
+            takeover = new MutationObserver(reset);
+            for (const el of rail.querySelectorAll('button[aria-controls~="ds-sidebar"]:disabled')) {
+                takeover.observe(el, {attributes:true, attributeFilter:['disabled']});
+            }
+        }
         globalThis.riaiRestoreRail = immediate => {
-            if (immediate || !rail.isConnected || !desktop.matches) { reset(); return false; }
+            if (immediate || !rail.isConnected || !desktop.matches || (guestRail && !guestRail.isConnected)) {
+                reset();
+                return false;
+            }
             clearTimeout(timer);
             if (rail.dataset.riaiFold === 'closed') {
                 state('open');
@@ -900,11 +953,34 @@ enum WebAppearance {
             return true;
         };
         desktop.addEventListener('change', reset);
-        (document.head || document.documentElement).append(css);
+        // The rules are inert without the fold attributes. Reuse them on the
+        // next close instead of rebuilding the document's styles twice a cycle.
+        if (css.textContent !== rules) css.textContent = rules;
+        if (!css.isConnected) {
+            css.id = 'riai-fold-style';
+            (document.head || document.documentElement).append(css);
+        }
         state('closed');
         return true;
         """#
     }
+
+    private static let guestDesktopRail = #"""
+    const guestRail = disabled && document.querySelector(
+        'aside#ds-sidebar:has([data-mobile-auth-entry-point="sidebar_bottom_unit"]):has(button[aria-controls~="ds-sidebar"]:disabled)'
+    );
+    """#
+
+    // The drawer may open many times without navigating. Keep its inactive
+    // rules in the existing controls sheet even when glass is turned off.
+    private static let compactDrawerStyle = #"""
+    @media(max-width:767px) {
+        aside#ds-sidebar[data-riai-drawer="open"]:not([inert]) {transform:none!important}
+        @media(prefers-reduced-motion:no-preference) {
+            aside#ds-sidebar[data-riai-drawer] {transition:transform 210ms cubic-bezier(.22,.72,.24,1)!important}
+        }
+    }
+    """#
 
     // ChatGPT's lightweight shell can render active navigation links in an
     // offscreen drawer while leaving the header button disabled. Dismiss
@@ -918,19 +994,11 @@ enum WebAppearance {
             drawer.querySelector('a[href]:not([aria-disabled=true])') &&
             getComputedStyle(drawer).position === 'fixed' && drawer.getBoundingClientRect().right <= 1 &&
             drawer.offsetWidth > 0 && drawer.offsetHeight > innerHeight * 0.6) {
-            const style = document.createElement('style');
-            style.textContent = `@media(max-width:767px) {
-                aside#ds-sidebar[data-riai-drawer="open"]:not([inert]) {transform:none!important}
-                @media(prefers-reduced-motion:no-preference) {
-                    aside#ds-sidebar[data-riai-drawer] {transition:transform 210ms cubic-bezier(.22,.72,.24,1)!important}
-                }
-            }`;
             // The lightweight shell can leave its closed, offscreen nav inert.
             // Restore that state on dismissal until the site takes ownership.
             const wasInert = drawer.inert;
             if (wasInert) drawer.inert = false;
             drawer.setAttribute('data-riai-drawer','open');
-            (document.head || document.documentElement).append(style);
             const controller = new AbortController();
             const options = {capture:true, signal:controller.signal};
             let timer;
@@ -939,7 +1007,6 @@ enum WebAppearance {
                 observer.disconnect();
                 if (wasInert && opener.disabled) drawer.inert = true;
                 drawer.removeAttribute('data-riai-drawer');
-                style.remove();
                 controller.abort();
                 delete globalThis.riaiCloseDrawer;
             };

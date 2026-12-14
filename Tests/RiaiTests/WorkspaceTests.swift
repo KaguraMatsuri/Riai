@@ -736,15 +736,13 @@ extension WorkspaceTests {
     private func sampleSlide(_ web: WKWebView, edge: String, from: Int, to: Int) async throws {
         let half = try await web.evaluateJavaScript("""
             (() => {
-                const nodes = document.querySelectorAll('[data-riai-fold],[data-riai-fold-content],[data-riai-drawer]');
-                for (const node of nodes) {
-                    node.getBoundingClientRect();
-                    for (const a of node.getAnimations()) {
-                        if (!(a instanceof CSSTransition)) continue;
-                        a.pause();
-                        a.currentTime = a.effect.getTiming().duration / 2;
-                    }
-                }
+                // Freeze the group before seeking. Reading timing between seeks
+                // can let WebKit finish another element's reverse transition.
+                const transitions = document.getAnimations().filter(a => a instanceof CSSTransition &&
+                    a.effect.target.matches('[data-riai-fold],[data-riai-fold-content],[data-riai-drawer]'));
+                const times = transitions.map(a => a.effect.getTiming().duration / 2);
+                transitions.forEach(a => a.pause());
+                transitions.forEach((a, i) => { a.currentTime = times[i] });
                 return [\(edge), matchMedia('(prefers-reduced-motion:reduce)').matches ? 1 : 0];
             })()
             """) as? [Double]
@@ -1192,6 +1190,88 @@ extension WorkspaceTests {
             #expect(ok as? Bool == true, "Nested glass or highlight on \(service.rawValue)")
             try await wait { web.title == "Opened" }
         }
+    }
+
+    @Test func chatGPTSidebarResolvesReplacedIconsAndTranslatedControls() async throws {
+        _ = NSApplication.shared
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 540, height: 700)
+        web.loadHTMLString("""
+            <title>Ready</title>
+            <header><button data-testid="open-sidebar-button" onclick="document.title='Wrong'">Open</button></header>
+            <aside id="ds-sidebar">
+              <button aria-label="Close sidebar" tabindex="-1" onclick="document.title='Wrong'"></button>
+              <button id="close" onclick="document.title='Icon'"><svg><use href="#ds-minimize"></use></svg></button>
+            </aside>
+            <main></main>
+            <script>document.querySelector('main').innerHTML =
+                '<button aria-label="More"><svg><use href="#other"></use></svg></button>'.repeat(1000)</script>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Ready" && !web.isLoading }
+        pane.toggleSidebar()
+        try await wait { web.title == "Icon" }
+        _ = try await web.evaluateJavaScript("""
+            const translated = document.createElement('button');
+            translated.title = 'Seitenleiste schließen';
+            translated.onclick = () => document.title = 'Translated';
+            document.getElementById('close').replaceWith(translated);
+            """)
+        pane.toggleSidebar()
+        try await wait { web.title == "Translated" }
+        #expect(try await web.evaluateJavaScript("!document.querySelector('[data-riai-measure]')") as? Bool == true)
+    }
+
+    @Test func chatGPTFixedRailRespondsWhileGuestControlsAreDisabled() async throws {
+        _ = NSApplication.shared
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 1280, height: 700)
+        web.loadHTMLString("""
+            <title>Guest</title><style>
+            body{margin:0} #rail{position:fixed;inset:0 auto 0 0;width:260px}
+            aside,nav{position:absolute;inset:0} main,header{margin-left:260px;width:1020px}
+            footer{position:fixed;left:260px;bottom:0;width:1020px}
+            </style>
+            <div id="rail">
+              <nav data-slot="sidebar-rail"><button disabled aria-controls="ds-sidebar">Open</button></nav>
+              <aside id="ds-sidebar"><button disabled aria-controls="ds-sidebar">Close</button>
+                <a href="/">Chat</a><button data-mobile-auth-entry-point="sidebar_bottom_unit">Sign in</button>
+              </aside>
+            </div>
+            <header><button disabled aria-controls="ds-sidebar" hidden>Toggle</button></header>
+            <main>Page</main><footer><textarea>Draft</textarea></footer>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Guest" && !web.isLoading }
+        let x = """
+            (() => {
+                const edge = document.getElementById('rail').getBoundingClientRect().right;
+                return ['header','main','footer'].every(tag =>
+                    Math.abs(document.querySelector(tag).getBoundingClientRect().left - edge) < 1) ? edge : -1;
+            })()
+            """
+        for _ in 0..<3 {
+            pane.toggleSidebar()
+            try await sampleSlide(web, edge: x, from: 260, to: 0)
+            #expect(try await web.evaluateJavaScript("document.querySelector('#rail').getBoundingClientRect().right") as? Int == 0)
+            pane.toggleSidebar()
+            try await sampleSlide(web, edge: x, from: 0, to: 260)
+        }
+        pane.toggleSidebar()
+        try await sampleSlide(web, edge: x, from: 260, to: 0)
+        _ = try await web.evaluateJavaScript("""
+            const toggle = document.querySelector('aside button');
+            toggle.onclick = () => document.title = 'Website';
+            toggle.disabled = false
+            """)
+        #expect(try await web.evaluateJavaScript("!document.querySelector('[data-riai-fold],[data-riai-fold-content]')") as? Bool == true)
+        pane.toggleSidebar()
+        try await wait { web.title == "Website" }
+        #expect(try await web.evaluateJavaScript("document.querySelector('textarea').value") as? String == "Draft")
     }
 
     @Test func fixedComposerFollowsTheDesktopSidebar() async throws {

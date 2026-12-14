@@ -39,6 +39,60 @@ struct BrowserTests {
         }
     }
 
+    @Test func attachmentDownloadsUseWebKitAndHonorSaveSelection() async throws {
+        _ = NSApplication.shared
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let session = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let web = try #require(session.view)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = web
+        defer { panel.close() }
+        web.loadHTMLString("""
+            <title>Attachment</title><a download="sample.mp4">Video</a>
+            <script>
+            const link = document.querySelector('a');
+            link.href = URL.createObjectURL(new Blob([new Uint8Array([0,1,2,128,255])], {type:'video/mp4'}));
+            </script>
+            """, baseURL: session.service.home)
+        try await waitFor("attachment") { web.title == "Attachment" && !web.isLoading }
+        let output = folder.appendingPathComponent("video.mp4")
+        let files = session.files
+        var selections = 0
+        files.chooseOutput = { _, name in
+            #expect(name == "sample.mp4")
+            selections += 1
+            if selections == 1 { return nil }
+            if selections == 4 { return folder.appendingPathComponent("missing/video.mp4") }
+            return output
+        }
+        for attempt in 1...4 {
+            files.message = nil
+            if attempt == 3 { try Data([99]).write(to: output) }
+            _ = try await web.evaluateJavaScript("link.click()")
+            try await waitFor("destination") { selections == attempt }
+            if attempt == 1 {
+                #expect(files.active == 0 && files.message == nil && !manager.fileExists(atPath: output.path))
+                continue
+            }
+            try await waitFor("transfer") { files.active == 0 && files.message != nil }
+            if attempt == 4 {
+                guard case .saveFailed = files.message else { Issue.record("Expected failed save"); return }
+                #expect(files.lastSaved == nil)
+            } else {
+                #expect(files.lastSaved == output)
+            }
+            #expect(try Data(contentsOf: output) == Data([0,1,2,128,255]))
+            #expect(try manager.contentsOfDirectory(atPath: folder.path) == ["video.mp4"])
+        }
+    }
+
     private func dropFiles(in web: WKWebView, names: [String]) async throws -> [String] {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

@@ -20,7 +20,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     private(set) var view: WKWebView?
     private(set) var current: SidebarLink?
-    private(set) var url: URL?
+    private(set) var url: URL? {
+        didSet {
+            if url != oldValue { pageDestination = url.map(service.destination) }
+        }
+    }
+    // Shared by the toolbar and page presentation. Navigation and permission
+    // decisions still check their actual request or frame URL independently.
+    private var pageDestination: Site.Destination?
     private var pageTitle: String
     private var showsSignInTitle = false
     var title: String { showsSignInTitle ? language.text(.signIn) : pageTitle }
@@ -46,7 +53,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     var canToggleSidebar: Bool { canUsePage }
     var canSearchSidebar: Bool { service == .grok && canUsePage }
     private var canUsePage: Bool {
-        committed && !clearing && failure == nil && blockedLoginHost == nil && url.map(service.destination) == .web
+        committed && !clearing && failure == nil && blockedLoginHost == nil && pageDestination == .web
     }
 
     func newChat() {
@@ -305,6 +312,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     func focus() {
         guard let view, !view.isHiddenOrHasHiddenAncestor, let window = view.window,
               window.attachedSheet == nil else { return }
+        if let responder = window.firstResponder as? NSView, responder.isDescendant(of: view) { return }
         window.makeFirstResponder(view)
     }
 
@@ -323,20 +331,21 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         canGoForward = view.canGoForward
         loading = view.isLoading
         let previous = url
+        let previousDestination = pageDestination
         url = view.url
         // A single-page login can change routes without rerunning document-start scripts.
         if committed, let previous, let url, previous.path != url.path,
            previous.host() == service.host, url.host() == service.host,
-           service.destination(previous) != service.destination(url) {
-            let script = service.destination(url) == .web
+           previousDestination != pageDestination {
+            let script = pageDestination == .web
                 ? WebAppearance.install(for: service, enabled: usesGlassStyle, accent: appliedAccent)
                 : WebAppearance.remove(for: service)
             view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
         }
-        guard let url, service.destination(url) == .web else {
+        guard let url, pageDestination == .web else {
             current = nil
             showsSignInTitle = url != nil
-            if let url, service.destination(url) == .account { library.clearRecent(for: service) }
+            if pageDestination == .account { library.clearRecent(for: service) }
             return
         }
         guard committed, failure == nil else {

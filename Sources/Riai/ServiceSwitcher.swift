@@ -156,9 +156,11 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         private func showSelection(_ index: Int, force: Bool = false) {
             guard force || index != preview else { return }
+            let previous = preview
             preview = index
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 for button in buttons {
+                    if !force, let previous, button.tag != previous, button.tag != index { continue }
                     let active = button.tag == index
                     let service = AIService.allCases[button.tag]
                     let name = compact && button.image != nil ? "" : service.rawValue
@@ -308,9 +310,12 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         private func move(to service: AIService, index: Int) {
             let animate = selected != nil
+            let previous = selected.flatMap { AIService.allCases.firstIndex(of: $0) }
             selected = service
             showSelection(index)
-            for button in buttons { button.setAccessibilitySelected(button.tag == index) }
+            for button in buttons where previous == nil || button.tag == previous || button.tag == index {
+                button.setAccessibilitySelected(button.tag == index)
+            }
             place(over: buttons[index].frame, animate: animate)
         }
 

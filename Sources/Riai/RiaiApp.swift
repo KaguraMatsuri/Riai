@@ -417,8 +417,10 @@ struct BrowserSurface: NSViewRepresentable {
         func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
                 [weak view, weak model] event in
-                guard let model, model.selected != service, model.visible.contains(service),
-                      let view, let window = view.window, event.window === window else { return event }
+                // Check the event target first. activate() already validates the
+                // selected and visible services, including during reparenting.
+                guard let view, let window = view.window, event.window === window,
+                      let model, model.selected != service else { return event }
                 if event.type == .keyDown {
                     if let responder = window.firstResponder as? NSView, responder.isDescendant(of: view) {
                         model.activate(service)

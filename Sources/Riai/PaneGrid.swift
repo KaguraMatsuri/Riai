@@ -51,18 +51,21 @@ struct PaneFrames {
     let column: CGRect?
     let row: CGRect?
 
+    // The drag starts at the rendered edge, even at a clamped split ratio.
+    // Share the clamp without allocating another set of page frames per event.
+    fileprivate static func length(_ full: CGFloat, _ fraction: CGFloat, gap: CGFloat, column: Bool) -> CGFloat {
+        let limit = min((full - gap) / 2, column ? 340 : 218)
+        return min(full - gap - limit, max(limit, (full * fraction - gap / 2).rounded()))
+    }
+
     init(size: CGSize, count: Int, stacked: Bool, split: CGPoint) {
         let w = max(0, size.width), h = max(0, size.height)
         let gap = min(8, w, h)
         let sideBySide = count == 2 && !stacked
         let columns = count >= 3 || sideBySide
         let rows = count >= 3 || (count == 2 && stacked)
-        func length(_ full: CGFloat, _ fraction: CGFloat, _ minimum: CGFloat) -> CGFloat {
-            let limit = min((full - gap) / 2, minimum)
-            return min(full - gap - limit, max(limit, (full * fraction - gap / 2).rounded()))
-        }
-        let x = columns ? length(w, split.x, 340) : w
-        let y = rows ? length(h, split.y, 218) : h
+        let x = columns ? Self.length(w, split.x, gap: gap, column: true) : w
+        let y = rows ? Self.length(h, split.y, gap: gap, column: false) : h
         let right = x + gap, bottom = y + gap
         let rowStart = count == 3 ? right : 0
         column = columns ? CGRect(x: x, y: 0, width: gap, height: h) : nil
@@ -179,14 +182,13 @@ struct PaneGrid: View {
 
     private func divider(_ rect: CGRect, column: Bool, size: CGSize) -> some View {
         func position(_ translation: CGSize) -> CGPoint {
-            // Measure from the rendered divider even when the saved ratio was clamped.
-            let initial = PaneFrames(size: size, count: model.visible.count, stacked: model.stacked, split: model.split)
             var next = model.split
-            if column, let start = initial.column {
-                next.x = min(1, max(0, (start.midX + translation.width) / max(size.width, 1)))
-            } else if !column, let start = initial.row {
-                next.y = min(1, max(0, (start.midY + translation.height) / max(size.height, 1)))
-            }
+            let full = column ? size.width : size.height
+            let gap = column ? rect.width : rect.height
+            let edge = PaneFrames.length(full, column ? next.x : next.y, gap: gap, column: column)
+            let offset = column ? translation.width : translation.height
+            let ratio = min(1, max(0, (edge + gap / 2 + offset) / max(full, 1)))
+            if column { next.x = ratio } else { next.y = ratio }
             return next
         }
         return Capsule().fill(.secondary.opacity(0.38))

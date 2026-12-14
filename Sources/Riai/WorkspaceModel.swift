@@ -99,7 +99,7 @@ final class WorkspaceModel {
         guard !clearing else { return }
         var next = layout
         update(&next)
-        guard next.valid, next != layout else { return }
+        guard next != layout, next.valid else { return }
         let previous = visible
         layout = next
         for service in visible where !previous.contains(service) {
@@ -109,7 +109,7 @@ final class WorkspaceModel {
     }
 
     func activate(_ service: AIService) {
-        guard visible.contains(service), selected != service else { return }
+        guard selected != service, visible.contains(service) else { return }
         edit { $0.selected = service }
     }
 

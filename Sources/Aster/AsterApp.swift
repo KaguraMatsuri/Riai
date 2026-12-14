@@ -152,12 +152,16 @@ struct Workspace: View {
         PaneGrid(model: model)
         .onGeometryChange(for: Bool.self) { $0.size.width < 1000 } action: { compactPicker = $0 }
         .toolbar {
-            if model.visible.count == 1 {
-                ToolbarItem(placement: .navigation) {
+            ToolbarItemGroup(placement: .navigation) {
+                if model.visible.count == 1 {
                     Button(language.text(.toggleSidebar), systemImage: "sidebar.left", action: session.toggleSidebar)
                         .help(language.text(.toggleSidebar) + "  ⌃⌘S")
                         .disabled(!session.canToggleSidebar)
                 }
+                Button(language.text(.back), systemImage: "chevron.left") { session.view?.goBack() }
+                    .disabled(!session.canGoBack)
+                Button(language.text(.forward), systemImage: "chevron.right") { session.view?.goForward() }
+                    .disabled(!session.canGoForward)
             }
             // A fixed toolbar spacer can collapse in narrow windows. Give the
             // picker its own material and keep the gap inside its item.
@@ -173,12 +177,6 @@ struct Workspace: View {
                     servicePicker.background(.regularMaterial, in: Capsule())
                         .padding(.trailing, 10)
                 }
-            }
-            ToolbarItemGroup(placement: .navigation) {
-                Button(language.text(.back), systemImage: "chevron.left") { session.view?.goBack() }
-                    .disabled(!session.canGoBack)
-                Button(language.text(.forward), systemImage: "chevron.right") { session.view?.goForward() }
-                    .disabled(!session.canGoForward)
             }
             if model.visible.count == 1 && session.title != session.service.rawValue {
                 ToolbarItem(placement: .principal) {

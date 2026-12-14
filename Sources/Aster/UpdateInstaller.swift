@@ -10,6 +10,7 @@ struct UpdateInstaller {
         let app = Bundle.main.bundleURL
         let directory = app.deletingLastPathComponent()
         return app.lastPathComponent == "Riai.app" && FileManager.default.isWritableFile(atPath: directory.path)
+            && FileManager.default.isWritableFile(atPath: app.path)
             && !app.path.hasPrefix("/Volumes/") && !app.path.contains("/AppTranslocation/")
     }
 
@@ -50,7 +51,10 @@ struct UpdateInstaller {
     }
 
     func exchange() throws {
-        guard renamex_np(installed.path, candidate.path, UInt32(RENAME_SWAP)) == 0 else {
+        // Preserve the file identity of the .app directory bookmarked by the Dock.
+        let current = installed.appending(path: "Contents")
+        let replacement = candidate.appending(path: "Contents")
+        guard renamex_np(current.path, replacement.path, UInt32(RENAME_SWAP)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
@@ -81,17 +85,18 @@ struct UpdateInstaller {
             installer.discard()
             throw error
         }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
+        let helper = Process()
+        helper.executableURL = target.appending(path: "Contents/Helpers/RiaiRelaunch")
+        helper.arguments = [String(getpid()), target.path, installer.staging.path]
         do {
-            _ = try await NSWorkspace.shared.openApplication(at: target, configuration: configuration)
+            try helper.run()
         } catch {
             // Keep the old app in staging if the filesystem cannot roll back.
             try installer.exchange()
             installer.discard()
             throw error
         }
-        installer.discard()
+        // The helper owns the rollback copy until Launch Services succeeds.
         try? FileManager.default.removeItem(at: update.file)
         NSApp.terminate(nil)
     }

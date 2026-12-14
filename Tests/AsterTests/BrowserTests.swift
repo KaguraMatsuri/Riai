@@ -16,6 +16,41 @@ struct BrowserTests {
         }
     }
 
+    @Test func externalLinksUseDefaultBrowserOnce() async throws {
+        _ = NSApplication.shared
+        for service in AIService.allCases {
+            let session = BrowserSession(service: service, dataStore: .nonPersistent())
+            var opened: [URL] = []
+            session.openExternalURL = { opened.append($0) }
+            session.start(at: nil)
+            defer { session.shutDown() }
+            let web = try #require(session.view)
+            web.loadHTMLString("""
+                <title>Links</title>
+                <a id="same" href="https://example.org/source?q=1#note">Source</a>
+                <a id="blank" href="http://example.org/article" target="_blank" rel="noopener">Article</a>
+                <button id="script" onclick="window.open('https://example.org/citation','_blank')">Cite</button>
+                """, baseURL: service.home)
+            try await waitFor("links") { !web.isLoading && web.title == "Links" }
+            for (index, id) in ["same", "blank", "script"].enumerated() {
+                _ = try await web.evaluateJavaScript("document.getElementById('\(id)').click()")
+                try await waitFor("\(service) \(id)") { opened.count >= index + 1 }
+            }
+            #expect(opened.map(\.absoluteString) == ["https://example.org/source?q=1#note",
+                "http://example.org/article", "https://example.org/citation"])
+            #expect(web.url == service.home)
+
+            web.loadHTMLString("""
+                <title>Login</title>
+                <a id="callback" href="https://example.org/callback?code=test" target="_blank">Continue</a>
+                """, baseURL: service.signIn)
+            try await waitFor("login") { !web.isLoading && web.title == "Login" }
+            _ = try await web.evaluateJavaScript("document.getElementById('callback').click()")
+            try await waitFor("blocked callback") { session.blockedLoginHost == "example.org" }
+            #expect(opened.count == 3)
+        }
+    }
+
     @Test func actualWebKit() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

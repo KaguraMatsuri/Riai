@@ -114,6 +114,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var pendingTitle: Task<Void, Never>?
     @ObservationIgnored private var lastPageTitle: String?
     @ObservationIgnored private var appliedAccent = "#007aff"
+    @ObservationIgnored var openExternalURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored private var popup: NSWindow?
     @ObservationIgnored private var popupClose: NSObjectProtocol?
     private enum LoginStage { case provider, google }
@@ -446,6 +447,26 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         loading = false
     }
 
+    // WebKit can send new-window links directly to the UI delegate. A
+    // window.open from a user gesture is reported as .other, unlike an anchor.
+    private func handleExternalLink(_ target: URL, in webView: WKWebView, action: WKNavigationAction) {
+        if signingIn[ObjectIdentifier(webView)] != nil || webView.url.map(service.destination) == .account
+            || popup?.contentView === webView {
+            // Never pass an OAuth redirect or its query string to another app.
+            blockedLoginHost = target.host()
+            if popup?.contentView === webView { closePopup() }
+            return
+        }
+        guard webView === view, !webView.isHiddenOrHasHiddenAncestor,
+              webView.url.map(service.destination) == .web,
+              action.request.httpMethod == "GET", !action.shouldPerformDownload else { return }
+        let newWindow = action.targetFrame == nil && action.navigationType == .other
+            && action.sourceFrame.isMainFrame && !webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically
+        if action.navigationType == .linkActivated || newWindow {
+            openExternalURL(target)
+        }
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let target = action.request.url else { return .cancel }
         let source = action.sourceFrame.securityOrigin
@@ -478,15 +499,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             }
             return .allow
         case .external:
-            let login = signingIn[id] != nil || webView.url.map(service.destination) == .account
-                || popup?.contentView === webView
-            if login {
-                // Do not forward an OAuth redirect or expose its query string in the UI.
-                blockedLoginHost = target.host()
-                if popup?.contentView === webView { closePopup() }
-            } else if action.navigationType == .linkActivated && action.sourceFrame.isMainFrame {
-                NSWorkspace.shared.open(target)
-            }
+            handleExternalLink(target, in: webView, action: action)
             return .cancel
         case .block: return .cancel
         }
@@ -519,6 +532,10 @@ extension BrowserSession: WKUIDelegate {
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard navigationAction.targetFrame == nil, let target = navigationAction.request.url,
               webView === view, !webView.isHiddenOrHasHiddenAncestor else { return nil }
+        if service.destination(target) == .external {
+            handleExternalLink(target, in: webView, action: navigationAction)
+            return nil
+        }
         if service.destination(target) == .web && navigationAction.navigationType == .linkActivated {
             navigate(target)
             return nil

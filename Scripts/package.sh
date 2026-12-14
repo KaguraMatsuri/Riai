@@ -26,6 +26,17 @@ else
     bin=$(swift build -c release --show-bin-path)
     install -m 755 "$bin/Aster" "$app/Contents/MacOS/$app_name"
 fi
+mkdir -p "$app/Contents/Helpers"
+helper="$app/Contents/Helpers/RiaiRelaunch"
+if [[ -n "${RIAI_UNIVERSAL_SDK:-}" ]]; then
+    for arch in arm64 x86_64; do
+        swiftc -O -sdk "$RIAI_UNIVERSAL_SDK" -target "$arch-apple-macosx15.0" Scripts/Relaunch.swift -o "$stage/relaunch-$arch"
+    done
+    lipo -create "$stage/relaunch-arm64" "$stage/relaunch-x86_64" -output "$helper"
+else
+    swiftc -O -target "$(uname -m)-apple-macosx15.0" Scripts/Relaunch.swift -o "$helper"
+fi
+codesign --force --sign - --timestamp=none "$helper"
 install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 for localization in Sources/Aster/Resources/*.lproj; do

@@ -154,15 +154,18 @@ struct SoftwareUpdateTests {
         let signed = VerifiedUpdate(release: release, file: image, signature: signature)
         let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let app = dir.appending(path: "Riai.app")
-        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        let identity = try FileManager.default.attributesOfItem(atPath: app.path)[.systemFileNumber] as? NSNumber
         defer { try? FileManager.default.removeItem(at: dir) }
-        let old = app.appending(path: "original")
+        let old = app.appending(path: "Contents/original")
         try Data([1]).write(to: old)
         let installer = try await Task.detached {
             try UpdateInstaller.prepare(signed, installed: app, publicKey: key)
         }.value
         defer { installer.discard() }
         try installer.exchange()
+        #expect(try FileManager.default.attributesOfItem(atPath: app.path)[.systemFileNumber] as? NSNumber == identity)
+        #expect(!FileManager.default.fileExists(atPath: old.path))
         #expect(FileManager.default.isExecutableFile(atPath: app.appending(path: "Contents/MacOS/Riai").path))
         try installer.exchange()
         #expect(try Data(contentsOf: old) == Data([1]))

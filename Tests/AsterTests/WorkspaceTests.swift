@@ -914,6 +914,87 @@ extension WorkspaceTests {
 }
 
 extension WorkspaceTests {
+    @Test func staggeredStartupReusesHiddenPages() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        var starts: [AIService] = []
+        var times: [ContinuousClock.Instant] = []
+        await model.startPages { pane in
+            starts.append(pane.service)
+            times.append(.now)
+            pane.start(at: nil)
+            if pane.service == .grok { pane.view?.setFrameSize(CGSize(width: 1100, height: 650)) }
+            pane.view?.loadHTMLString("<title>Ready</title><textarea>draft</textarea>", baseURL: pane.service.home)
+        }
+        #expect(starts == AIService.allCases)
+        for (a, b) in zip(times, times.dropFirst()) { #expect(a.duration(to: b) >= .seconds(1)) }
+        #expect(model.visible == [.grok] && model.selected == .grok)
+        try await wait { starts.allSatisfy { model.session($0).view?.title == "Ready" } }
+        let host = BrowserSurface.Host(frame: CGRect(x: 0, y: 0, width: 1100, height: 650))
+        for site in starts.dropFirst() {
+            let web = try #require(model.session(site).view)
+            #expect(web.isHidden && web.window == nil && web.frame.size == host.bounds.size)
+            model.select(site)
+            host.show(model.active.view, service: site, animate: false)
+            #expect(model.active.view === web && !web.isHidden)
+            #expect(try await web.evaluateJavaScript("document.querySelector('textarea').value") as? String == "draft")
+        }
+        await model.startPages { _ in Issue.record("Repeated startup loaded an existing page") }
+    }
+
+    @Test func startupPrioritizesSplitsAndSkipsManualSelections() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        model.add(.claude)
+        var starts: [AIService] = []
+        let queue = Task {
+            await model.startPages { pane in
+                starts.append(pane.service)
+                pane.start(at: nil)
+            }
+        }
+        defer { queue.cancel() }
+        try await wait { starts.count >= 2 }
+        #expect(starts == [.claude, .grok])
+        model.select(.chatGPT)
+        model.active.start(at: nil)
+        let manual = try #require(model.active.view)
+        await queue.value
+        #expect(starts == [.claude, .grok, .gemini])
+        #expect(model.active.view === manual && !manual.isHidden)
+        model.session(.gemini).shutDown()
+        let cancelled = Task { await model.startPages { $0.start(at: nil) } }
+        await Task.yield()
+        cancelled.cancel()
+        await cancelled.value
+        #expect(model.session(.gemini).view == nil)
+    }
+
+    @Test func clearingInvalidatesStartupQueue() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        let queue = Task { await model.startPages { $0.start(at: nil) } }
+        defer { queue.cancel() }
+        try await wait { model.active.view != nil }
+        model.active.beginClearing()
+        await model.active.removeWebsiteData()
+        model.active.start(at: nil)
+        await queue.value
+        #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
+    }
+
     @Test func warmSinglePageSwitches() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

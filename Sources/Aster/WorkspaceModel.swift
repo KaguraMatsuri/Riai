@@ -47,8 +47,7 @@ final class WorkspaceModel {
     }
     var downloading: Bool { sessions.values.contains { $0.files.active > 0 } }
 
-    // Sessions are lightweight. Only a displayed service allocates a WebKit
-    // profile and web view. Every pane uses the same native favorites library.
+    // Sessions stay lightweight until the main window starts loading pages.
     init(defaults: UserDefaults = .standard, temporary: Bool = false) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.layoutKey),
@@ -66,6 +65,34 @@ final class WorkspaceModel {
     }
 
     func session(_ service: AIService) -> BrowserSession { sessions[service]! }
+
+    // The main window owns this task. PageContent can start a selected pane
+    // immediately, even while the background queue is sleeping.
+    func startPages(load: (BrowserSession) -> Void = { $0.start() }) async {
+        guard !Task.isCancelled, !clearing else { return }
+        let first = active
+        if first.view == nil { load(first) }
+        for service in visible where session(service).view == nil {
+            load(session(service))
+        }
+        guard let initialView = first.view else { return }
+
+        for service in AIService.allCases where session(service).view == nil {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            // Clearing data can finish before the sleep ends. Never resume
+            // a previous profile's queue after the original view is replaced.
+            guard !Task.isCancelled, !clearing, first.view === initialView else { return }
+            let pane = session(service)
+            guard pane.view == nil, !visible.contains(service) else { continue }
+            load(pane)
+            // Use a real viewport for responsive sites. The existing host
+            // fits and unhides this same view when the user selects it.
+            pane.view?.isHidden = true
+            if let size = active.view?.bounds.size, size.width > 0, size.height > 0 {
+                pane.view?.setFrameSize(size)
+            }
+        }
+    }
 
     // Persist a complete, valid layout once per command, never per mouse move.
     private func edit(_ update: (inout Layout) -> Void) {

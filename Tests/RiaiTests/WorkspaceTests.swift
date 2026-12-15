@@ -991,20 +991,28 @@ extension WorkspaceTests {
             <header><button id=duplicate aria-haspopup=menu><span data-testid=conversation-title>Title</span></button>
             <button id=model aria-haspopup=menu>Model</button><button id=share>Share</button></header>
             <article><header><span id=quote data-testid=conversation-title>Quote</span></header></article>
-            <div data-base-ui-portal><div id=popup role=menu data-side=bottom data-base-ui-focusable>
-            <button role=menuitem>Action</button></div></div>
+            <div data-base-ui-portal id=portal><div id=positioner>
+              <div id=popup role=menu data-side=bottom data-base-ui-focusable>
+                <button role=menuitem>Action</button>
+              </div>
+            </div></div>
+            <div data-base-ui-portal><div role=menu id=otherMenu><button role=menuitem>Action</button></div></div>
             """, baseURL: AIService.chatGPT.home)
         try await wait { !web.isLoading && web.title == "Controls" }
         let result = try await web.evaluateJavaScript("""
             (() => {
-                const glass = () => getComputedStyle(popup).boxShadow !== 'none';
+                const glass = (node = popup) => getComputedStyle(node).boxShadow !== 'none';
                 if (duplicate.offsetWidth || !model.offsetWidth || !share.offsetWidth || !quote.offsetWidth) return false;
-                if (!glass()) return false;
-                for (const attr of ['data-ending-style','data-closed','data-state']) {
-                    popup.setAttribute(attr, 'closed');
-                    if (glass() || getComputedStyle(popup).backdropFilter !== 'none') return false;
-                    popup.removeAttribute(attr);
-                    if (!glass()) return false;
+                if (!glass() || !glass(otherMenu)) return false;
+                for (const target of [popup, positioner, portal]) {
+                    for (const attr of ['data-ending-style','data-closed','data-state']) {
+                        target.setAttribute(attr, 'closed');
+                        const style = getComputedStyle(popup);
+                        if (glass() || style.backdropFilter !== 'none' || style.backgroundImage !== 'none') return false;
+                        if (!glass(otherMenu)) return false;
+                        target.removeAttribute(attr);
+                        if (!glass()) return false;
+                    }
                 }
                 popup.replaceChildren();
                 return !glass();

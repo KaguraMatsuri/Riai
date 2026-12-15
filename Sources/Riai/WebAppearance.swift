@@ -703,11 +703,12 @@ enum WebAppearance {
     """#
 
     private static func popups(for service: AIService) -> String {
-        // A portal can keep its sized container after the last menu row exits.
+        // Base UI can start closing the positioner before unmounting its menu.
+        // Restrict ancestor checks to the portal so other menus stay active.
         let closing = service == .chatGPT ? #"""
         :not([data-state="closed"],[data-closed],[data-ending-style],[hidden],
              [role="menu"]:empty,[data-base-ui-focusable]:empty,
-             [data-base-ui-portal] [data-ending-style] *,
+             :is([data-base-ui-portal], [data-base-ui-portal] *):is([data-ending-style],[data-closed],[data-state="closed"]) *,
              [data-radix-popper-content-wrapper] [data-state="closed"] *)
         """# : ""
         let popup = surface + closing

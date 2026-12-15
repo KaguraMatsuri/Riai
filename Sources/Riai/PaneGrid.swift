@@ -283,10 +283,6 @@ private struct PaneHeader<TitleGesture: Gesture>: View {
 
 private struct PaneGlass: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: .capsule)
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-        }
+        content.glassEffect(.regular, in: .capsule)
     }
 }

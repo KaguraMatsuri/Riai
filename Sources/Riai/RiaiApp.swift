@@ -166,23 +166,18 @@ struct Workspace: View {
             }
             // A fixed toolbar spacer can collapse in narrow windows. Give the
             // picker its own material and keep the gap inside its item.
-            if #available(macOS 26, *) {
-                ToolbarItem(placement: .navigation) {
-                    servicePicker.frame(height: 36)
-                        .glassEffect(.regular, in: Capsule())
-                        .padding(.trailing, 10)
-                }
-                .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .navigation) {
-                    servicePicker.background(.regularMaterial, in: Capsule())
-                        .padding(.trailing, 10)
-                }
+            ToolbarItem(placement: .navigation) {
+                servicePicker.frame(height: 36)
+                    .glassEffect(.regular, in: Capsule())
+                    .padding(.trailing, 10)
             }
+            .sharedBackgroundVisibility(.hidden)
             if model.visible.count == 1 && session.title != session.service.rawValue {
                 ToolbarItem(placement: .principal) {
                     PageTitle(session: session)
+                        .glassEffect(.regular, in: Capsule())
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(language.text(.newChat), systemImage: "square.and.pencil", action: session.newChat)
@@ -225,7 +220,7 @@ struct Workspace: View {
 
     private func setStandardDockIcon() {
         let bundle = Bundle.main
-        if #available(macOS 26.0, *), bundle.object(forInfoDictionaryKey: "CFBundleIconName") != nil { return }
+        if bundle.object(forInfoDictionaryKey: "CFBundleIconName") != nil { return }
         guard let file = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
               let light = bundle.url(forResource: file, withExtension: nil) else { return }
         let basename = light.deletingPathExtension().lastPathComponent

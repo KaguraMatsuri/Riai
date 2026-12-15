@@ -7,35 +7,19 @@ stage=$(mktemp -d "$PWD/.build/$app_name.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/image/$app_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-if [[ -n "${RIAI_UNIVERSAL_SDK:-}" ]]; then
-    sdk_version=$(plutil -extract Version raw "$RIAI_UNIVERSAL_SDK/SDKSettings.json")
-    build_for_architecture() {
-        local architecture=$1
-        local arguments=(-c release --scratch-path ".build/riai-$architecture"
-                         --triple "$architecture-apple-macosx15.0" --sdk "$RIAI_UNIVERSAL_SDK")
-        # Link against the selected SDK while keeping macOS 15 as the deployment target.
-        swift build "${arguments[@]}" --product Riai \
-            -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$sdk_version" >&2
-        swift build "${arguments[@]}" --show-bin-path
-    }
-    arm_bin=$(build_for_architecture arm64)
-    intel_bin=$(build_for_architecture x86_64)
-    lipo -create "$arm_bin/Riai" "$intel_bin/Riai" -output "$app/Contents/MacOS/$app_name"
-else
-    swift build -c release --product Riai
-    bin=$(swift build -c release --show-bin-path)
-    install -m 755 "$bin/Riai" "$app/Contents/MacOS/$app_name"
-fi
+minimum=$(plutil -extract LSMinimumSystemVersion raw Packaging/Info.plist)
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+target="arm64-apple-macosx$minimum"
+args=(-c release --triple "$target" --sdk "$sdk")
+# Keep the linked SDK independent of the minimum supported OS.
+swift build "${args[@]}" --product Riai \
+    -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum" -Xlinker "$sdk_version"
+bin=$(swift build "${args[@]}" --show-bin-path)
+install -m 755 "$bin/Riai" "$app/Contents/MacOS/$app_name"
 mkdir -p "$app/Contents/Helpers"
 helper="$app/Contents/Helpers/RiaiRelaunch"
-if [[ -n "${RIAI_UNIVERSAL_SDK:-}" ]]; then
-    for arch in arm64 x86_64; do
-        swiftc -O -sdk "$RIAI_UNIVERSAL_SDK" -target "$arch-apple-macosx15.0" Scripts/Relaunch.swift -o "$stage/relaunch-$arch"
-    done
-    lipo -create "$stage/relaunch-arm64" "$stage/relaunch-x86_64" -output "$helper"
-else
-    swiftc -O -target "$(uname -m)-apple-macosx15.0" Scripts/Relaunch.swift -o "$helper"
-fi
+swiftc -O -sdk "$sdk" -target "$target" Scripts/Relaunch.swift -o "$helper"
 codesign --force --sign - --timestamp=none "$helper"
 install -m 644 Packaging/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
@@ -54,7 +38,7 @@ iconutil -c icns "$stage/$app_name-dark.iconset" -o "$app/Contents/Resources/$ap
 if xcrun --find actool >/dev/null 2>&1; then
     xcrun actool "$icon_source" --compile "$app/Contents/Resources" --app-icon "$app_name" \
         --output-partial-info-plist "$stage/icon-info.plist" \
-        --target-device mac --minimum-deployment-target 15.0 --platform macosx
+        --target-device mac --minimum-deployment-target "$minimum" --platform macosx
     test -s "$app/Contents/Resources/Assets.car"
     /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string $app_name" "$app/Contents/Info.plist"
 elif [[ -s Packaging/Assets.car ]]; then

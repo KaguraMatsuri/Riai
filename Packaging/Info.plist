@@ -9,8 +9,8 @@
     <key>CFBundleIconFile</key><string>Riai.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleShortVersionString</key><string>1.4.3</string>
-    <key>CFBundleVersion</key><string>41</string>
+    <key>CFBundleShortVersionString</key><string>1.4.4</string>
+    <key>CFBundleVersion</key><string>42</string>
     <key>RiaiUpdatePublicKey</key><string>3YYvthGzCdC3hJrWDagEfHPgQTdcS0M4VxQDNkaDXs0=</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>

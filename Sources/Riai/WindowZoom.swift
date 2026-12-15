@@ -43,6 +43,7 @@ struct WindowZoom {
 }
 
 struct TitleBarDoubleClick: NSViewRepresentable {
+    static let titleItemID = "Riai.conversationTitle"
     func makeNSView(context: Context) -> Receiver { Receiver() }
     func updateNSView(_ nsView: Receiver, context: Context) {}
     static func dismantleNSView(_ nsView: Receiver, coordinator: ()) { nsView.stop() }
@@ -107,7 +108,8 @@ struct TitleBarDoubleClick: NSViewRepresentable {
                    button.convert(button.bounds, to: nil).insetBy(dx: -4, dy: -4).contains(point) { return false }
             }
             for item in window.toolbar?.visibleItems ?? [] {
-                guard window.toolbar?.centeredItemIdentifiers.contains(item.itemIdentifier) != true,
+                guard item.itemIdentifier.rawValue != TitleBarDoubleClick.titleItemID,
+                      window.toolbar?.centeredItemIdentifiers.contains(item.itemIdentifier) != true,
                       let view = item.view, view.window === window else { continue }
                 if view.convert(view.bounds, to: nil).contains(point) { return false }
             }

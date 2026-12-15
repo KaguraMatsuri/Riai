@@ -1550,6 +1550,85 @@ extension WorkspaceTests {
 }
 
 extension WorkspaceTests {
+    @Test func conversationTitleCentersBetweenVisibleToolbarGroups() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: Workspace(model: model)))
+        window.styleMask = [.titled, .resizable, .closable, .miniaturizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
+        window.isReleasedWhenClosed = false
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.alphaValue = 0
+        defer {
+            window.close()
+            for service in AIService.allCases { model.session(service).shutDown() }
+        }
+        let title = String(repeating: "长标题 ABC ", count: 12)
+        for site in AIService.allCases {
+            let session = model.session(site)
+            session.start(at: nil)
+            let web = try #require(session.view)
+            web.loadHTMLString("<title>\(site.rawValue)</title>", baseURL: site.home)
+        }
+        window.orderFront(nil)
+        for site in AIService.allCases {
+            model.select(site)
+            let web = try #require(model.active.view)
+            try await wait { !web.isLoading && model.active.shareableURL != nil }
+            try await Task.sleep(for: .milliseconds(100))
+            let bar = try #require(window.toolbar)
+            #expect(bar.visibleItems?.count == bar.items.count)
+            #expect(!bar.items.contains { $0.itemIdentifier.rawValue == TitleBarDoubleClick.titleItemID })
+            _ = try await web.evaluateJavaScript("document.title = '\(title)'")
+            try await wait { model.active.title.hasPrefix("长标题") }
+            for width in [1400, 1000, 999, 810, 1260] {
+                if width == 1260 {
+                    _ = try await web.evaluateJavaScript("document.title = 'Short'")
+                    try await wait { model.active.title == "Short" }
+                }
+                window.setContentSize(NSSize(width: width, height: 600))
+                try await Task.sleep(for: .milliseconds(100))
+                let toolbar = try #require(window.toolbar)
+                let items = try #require(toolbar.visibleItems)
+                #expect(items.count == toolbar.items.count)
+                let frames = items.compactMap { item -> CGRect? in
+                    guard let view = item.view else { return nil }
+                    return view.convert(view.bounds, to: nil)
+                }.sorted { $0.minX < $1.minX }
+                let titleItem = try #require(items.first { $0.itemIdentifier.rawValue == TitleBarDoubleClick.titleItemID })
+                let view = try #require(titleItem.view)
+                let frame = view.convert(view.bounds, to: nil)
+                let left = try #require(frames.last { $0.maxX <= frame.minX })
+                let right = try #require(frames.first { $0.minX >= frame.maxX })
+                #expect(frames.filter { $0.minX >= frame.maxX }.count == 5)
+                #expect(abs(frame.midX - (left.maxX + right.minX) / 2) <= 1)
+                #expect(abs(left.width - ServiceSwitcher.Strip.size(compact: width < 1000).width) <= 1)
+                #expect(frame.width > 44 && frame.width <= 405)
+                if width == 1260 { #expect(frame.width < 150) }
+            }
+        }
+        // Directly exercise the title-bar event filter on an unordered window.
+        window.orderOut(nil)
+        window.center()
+        let receiver = TitleBarDoubleClick.Receiver()
+        window.contentView?.addSubview(receiver)
+        func doubleClick(_ view: NSView) throws -> Bool {
+            let rect = view.convert(view.bounds, to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown,
+                location: NSPoint(x: rect.midX, y: rect.midY), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 2, pressure: 1))
+            return receiver.handle(event)
+        }
+        let visible = try #require(window.toolbar?.visibleItems)
+        let label = try #require(visible.first { $0.itemIdentifier.rawValue == TitleBarDoubleClick.titleItemID }?.view)
+        let layoutButton = try #require(visible.last?.view)
+        #expect(try !doubleClick(layoutButton))
+        #expect(try doubleClick(label))
+    }
+
     @Test func compactPickerKeepsVisibleMarksAndAccessibleNames() async throws {
         _ = NSApplication.shared
         let strip = ServiceSwitcher.Strip()

@@ -135,10 +135,24 @@ struct Workspace: View {
     private var session: BrowserSession { model.active }
     @Environment(\.colorScheme) private var colorScheme
 
-    @ViewState private var compactPicker = false
+    // Reserve the traffic lights, navigation and the full set of trailing
+    // actions (including Share) even while a new page is still loading.
+    private struct ToolbarFit: Equatable {
+        let compact: Bool
+        let titleWidth: CGFloat
+
+        @MainActor init(width: CGFloat) {
+            compact = width < 1000
+            let picker = ServiceSwitcher.Strip.size(compact: compact).width
+            // 440 pt for the native groups and spacers, 44 for the title insets.
+            titleWidth = min(360, max(0, floor(width) - picker - 440 - 44))
+        }
+    }
+
+    @ViewState private var fit = ToolbarFit(width: 810)
 
     private var servicePicker: some View {
-        ServiceSwitcher(model: model, compact: compactPicker)
+        ServiceSwitcher(model: model, compact: fit.compact)
             .fixedSize()
             .contextMenu {
                 Button(session.language.text(.signIn)) { session.restartSignIn() }
@@ -151,7 +165,11 @@ struct Workspace: View {
     var body: some View {
         let language = session.language
         PaneGrid(model: model)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 1000 } action: { compactPicker = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width in
+            let next = ToolbarFit(width: width)
+            if fit != next { fit = next }
+        }
+        .toolbar(removing: .title)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 if model.visible.count == 1 {
@@ -164,20 +182,20 @@ struct Workspace: View {
                 Button(language.text(.forward), systemImage: "chevron.right") { session.view?.goForward() }
                     .disabled(!session.canGoForward)
             }
-            // A fixed toolbar spacer can collapse in narrow windows. Give the
-            // picker its own material and keep the gap inside its item.
             ToolbarItem(placement: .navigation) {
                 servicePicker.frame(height: 36)
                     .glassEffect(.regular, in: Capsule())
-                    .padding(.trailing, 10)
             }
             .sharedBackgroundVisibility(.hidden)
+            // Balance the space between the two groups, not the window edges.
+            ToolbarSpacer(.flexible, placement: .primaryAction)
             if model.visible.count == 1 && session.title != session.service.rawValue {
-                ToolbarItem(placement: .principal) {
-                    PageTitle(session: session)
+                ToolbarItem(id: TitleBarDoubleClick.titleItemID, placement: .primaryAction) {
+                    PageTitle(session: session, maxWidth: fit.titleWidth)
                         .glassEffect(.regular, in: Capsule())
                 }
                 .sharedBackgroundVisibility(.hidden)
+                ToolbarSpacer(.flexible, placement: .primaryAction)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(language.text(.newChat), systemImage: "square.and.pencil", action: session.newChat)
@@ -288,6 +306,7 @@ struct PageContent: View, Equatable {
 
 private struct PageTitle: View {
     let session: BrowserSession
+    let maxWidth: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -295,7 +314,7 @@ private struct PageTitle: View {
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(1)
             .truncationMode(.tail)
-            .frame(maxWidth: 360)
+            .frame(maxWidth: maxWidth)
             .padding(.horizontal, 22)
             .padding(.vertical, 4)
             .contentShape(Rectangle())

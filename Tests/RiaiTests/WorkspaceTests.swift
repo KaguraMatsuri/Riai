@@ -1353,6 +1353,73 @@ extension WorkspaceTests {
         }
     }
 
+    @Test func grokCandidateReturnStaysWithIME() async throws {
+        _ = NSApplication.shared
+        for service in [AIService.grok, .chatGPT] {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: service, enabled: false, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: config)
+            web.loadHTMLString("""
+                <title>Composition</title><main><form><textarea></textarea>
+                <div contenteditable=true></div></form></main><aside><textarea></textarea></aside>
+                """, baseURL: service.home)
+            try await wait { web.title == "Composition" && !web.isLoading }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                    let received = 0;
+                    window.addEventListener('keydown', () => received++, true);
+                    const check = (target, extra, expected) => {
+                        const before = received;
+                        const key = new KeyboardEvent('keydown', {key:'Enter', code:'Enter',
+                            bubbles:true, cancelable:true, ...extra});
+                        return target.dispatchEvent(key) && received - before === Number(expected);
+                    };
+                    const pass = \(service != .grok);
+                    return [...document.querySelectorAll('main textarea, [contenteditable]')].every(el =>
+                        check(el, {isComposing:true}, pass) &&
+                        check(el, {isComposing:false, keyCode:229}, pass) &&
+                        check(el, {}, true) && check(el, {shiftKey:true}, true) &&
+                        check(el, {key:'a', code:'KeyA', isComposing:true}, true)) &&
+                        check(document.querySelector('aside textarea'), {isComposing:true}, true);
+                })()
+                """)
+            #expect(result as? Bool == true)
+        }
+    }
+
+    @Test func sliderMenusKeepWebsiteHighlight() async throws {
+        _ = NSApplication.shared
+        for service in AIService.allCases {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: service, enabled: true, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: config)
+            web.loadHTMLString("""
+                <title>Slider</title>
+                <div role=menu id=panel><div role=menuitem data-highlighted id=model style="background:#eee">
+                  <span>Model</span></div><div><span role=slider></span></div></div>
+                <div role=menu><div role=menuitem data-highlighted id=ordinary>Item</div></div>
+                """, baseURL: service.home)
+            try await wait { web.title == "Slider" && !web.isLoading }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                    const bg = el => getComputedStyle(el).backgroundColor;
+                    if (bg(model) !== 'rgb(238, 238, 238)' || getComputedStyle(panel).boxShadow === 'none' ||
+                        bg(ordinary) === 'rgba(0, 0, 0, 0)') return false;
+                    panel.querySelector('[role=slider]').remove();
+                    model.getAnimations().forEach(animation => animation.finish());
+                    return bg(model) === bg(ordinary);
+                })()
+                """)
+            #expect(result as? Bool == true)
+        }
+    }
+
     @Test func webGlassReachesActualControlsAndOnlyTheInnerDialog() async throws {
         _ = NSApplication.shared
         let actions: [(AIService, String)] = [

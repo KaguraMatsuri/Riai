@@ -77,6 +77,7 @@ enum WebAppearance {
             installStyle();
             const signal = events.signal;
             \#(fileDrop(for: service))
+            \#(service == .grok ? grokComposition : "")
             \#(service == .gemini ? geminiAppPromotion : "")
             document.addEventListener('DOMContentLoaded', installStyle, {once:true, signal});
             addEventListener('pageshow', installStyle, {signal});
@@ -86,6 +87,19 @@ enum WebAppearance {
         })();
         """#
     }
+
+    // WebKit can end composition before the confirming keydown (IME code 229).
+    // Keep the native default action and let the next ordinary Return through.
+    private static let grokComposition = #"""
+    addEventListener('keydown', event => {
+        if (!event.isComposing && event.keyCode !== 229) return;
+        if (event.key !== 'Enter' && event.code !== 'Enter' && event.code !== 'NumpadEnter') return;
+        const target = event.target;
+        if (!(target instanceof Element) || !(target.matches('textarea') || target.isContentEditable)) return;
+        if (target.closest(outsideChat + ',[role="menu"]') || !target.closest(chat + ',' + composer)) return;
+        event.stopImmediatePropagation();
+    }, {capture:true, signal});
+    """#
 
     // Use this document's own attachment input. No file bytes or paths cross
     // the Swift bridge, and switching the selected pane cannot redirect a drop.
@@ -720,10 +734,17 @@ enum WebAppearance {
     }
     """#
 
+    // Model headers can be siblings of the slider, outside its track.
+    private static let slider = #"""
+    [role="slider"], input[type="range"], [data-slot*="slider"]
+    """#
+
     private static let sliderParts = #"""
-    [role="slider"], input[type="range"], [data-slot*="slider"],
+    \#(slider),
     [role="slider"] *, [data-slot*="slider"] *,
-    :has([role="slider"], input[type="range"], [data-slot*="slider"])
+    :has(\#(slider)),
+    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel,
+        [data-slot="popover-content"], [data-slot="dropdown-menu-content"]):has(\#(slider)) *
     """#
 
     private static let menuItems = #"""

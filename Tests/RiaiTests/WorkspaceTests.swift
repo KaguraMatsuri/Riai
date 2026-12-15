@@ -361,6 +361,109 @@ extension WorkspaceTests {
         #expect(WorkspaceModel(defaults: defaults, temporary: true).visible == [.grok])
     }
 
+    @Test func localSidebarMotionAndCacheFollowTheVisibleDrawer() async throws {
+        _ = NSApplication.shared
+        for (site, toggle, close) in [
+            (AIService.chatGPT, "aria-controls=ds-sidebar", "data-testid=close-sidebar-button"),
+            (.claude, "data-testid=sidebar-toggle", "data-testid=close-sidebar"),
+            (.gemini, "data-test-id=side-nav-menu-button", "data-test-id=side-nav-close-button")
+        ] {
+            let pane = BrowserSession(service: site, dataStore: .nonPersistent())
+            defer { pane.shutDown() }
+            pane.start(at: nil)
+            let web = try #require(pane.view)
+            web.frame = NSRect(x: 0, y: 0, width: 1080, height: 640)
+            web.loadHTMLString("""
+                <title>Ready</title>
+                <header><button id=toggle \(toggle) onclick="document.body.classList.toggle('open')">Toggle</button></header>
+                <aside id=ds-sidebar data-testid=menu-sidebar data-test-id=side-nav></aside>
+                """, baseURL: site.home)
+            try await wait { !web.isLoading && web.title == "Ready" }
+            let result = try await web.callAsyncJavaScript("""
+                const click = globalThis.riaiToggleSidebar;
+                const panel = document.querySelector('aside');
+                click();
+                if (!panel.hasAttribute('data-riai-toggling') ||
+                    document.documentElement.hasAttribute('data-riai-toggling')) return false;
+                const query = document.querySelectorAll;
+                let scans = 0;
+                document.querySelectorAll = function(...args) { scans++; return query.apply(this, args); };
+                try { click(); } finally { delete document.querySelectorAll; }
+                if (scans || document.body.classList.contains('open')) return false;
+                panel.innerHTML = '<button \(close)>Close</button>';
+                let closed = false;
+                panel.firstChild.onclick = () => closed = true;
+                click();
+                if (!closed) return false;
+                panel.replaceChildren();
+                click();
+                const old = document.querySelector('header button');
+                const replacement = old.cloneNode(true);
+                let moved = false;
+                replacement.onclick = () => moved = true;
+                old.after(replacement);
+                const style = document.createElement('style');
+                style.textContent = 'header button:first-child { position:fixed; left:-500px }';
+                document.head.append(style);
+                click();
+                return moved;
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            #expect(result as? Bool == true)
+        }
+    }
+
+    @Test func popupLayersAndTransparencyFollowTheCurrentPreference() async throws {
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let script = WebAppearance.install(for: .chatGPT, enabled: true, accent: "#007aff", reduceTransparency: true)
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                forMainFrameOnly: true, in: .defaultClient))
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 570, height: 450), configuration: config)
+        web.loadHTMLString("""
+            <title>Ready</title><div data-base-ui-portal>
+              <div id=outer data-base-ui-focusable data-side=top>
+                <div id=inner role=menu><button role=menuitem>Action</button></div>
+              </div>
+              <div id=blank data-base-ui-focusable data-side=top role=menu>   </div>
+            </div>
+            <div data-radix-popper-content-wrapper>
+              <div id=positioner data-side=right>
+                <div id=radix role=menu><button role=menuitem>Action</button></div>
+              </div>
+            </div>
+            """, baseURL: AIService.chatGPT.home)
+        try await wait { !web.isLoading && web.title == "Ready" }
+        for (index, reduce) in [true, false, true].enumerated() {
+            if index > 0 {
+                _ = try await web.callAsyncJavaScript(WebAppearance.update(for: .chatGPT),
+                    arguments: ["enabled": true, "color": "#007aff", "reduceTransparency": reduce],
+                    in: nil, contentWorld: .defaultClient)
+            }
+            let valid = try await web.evaluateJavaScript("""
+                (() => {
+                    const css = id => getComputedStyle(document.getElementById(id));
+                    const menu = css('inner');
+                    const reduced = \(reduce) || matchMedia('(prefers-contrast: more), (prefers-reduced-transparency: reduce)').matches;
+                    return ['outer','blank','positioner'].every(id => css(id).boxShadow === 'none' && css(id).backdropFilter === 'none') &&
+                        css('radix').boxShadow !== 'none' &&
+                        menu.boxShadow !== 'none' && (reduced ? menu.backdropFilter === 'none' && menu.backgroundImage === 'none'
+                                                            : menu.backdropFilter.includes('blur(9px)'));
+                })()
+                """)
+            #expect(valid as? Bool == true)
+        }
+        let cleared = try await web.evaluateJavaScript("""
+            ['inner', 'radix'].every(id => {
+                const menu = document.getElementById(id);
+                menu.replaceChildren(' ');
+                return [menu, menu.parentElement].every(el =>
+                    getComputedStyle(el).boxShadow === 'none' && getComputedStyle(el).backdropFilter === 'none');
+            })
+            """)
+        #expect(cleared as? Bool == true)
+    }
+
     @Test func sidebarCacheSurvivesMotionAndRejectsReplacedControls() async throws {
         _ = NSApplication.shared
         let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
@@ -673,6 +776,12 @@ extension WorkspaceTests {
             try mouse(.leftMouseUp, at: points[0], in: window)
             #expect(changes == [.gemini] && lens.frame == buttons[2].frame)
         }
+        strip.update(selected: .gemini, enabled: true, reduceMotion: false, reduceTransparency: false)
+        try mouse(.leftMouseDown, at: points[0], in: window)
+        try mouse(.leftMouseDragged, at: points[1], in: window)
+        strip.update(selected: .gemini, enabled: false, reduceMotion: true, reduceTransparency: false)
+        #expect(lens.layer?.animationKeys()?.isEmpty ?? true)
+        #expect(lens.frame == buttons[2].frame)
     }
 
     @Test func clickAndDragPaneTitles() async throws {
@@ -1723,6 +1832,11 @@ extension WorkspaceTests {
         #expect(web.frame == other.bounds && !web.isHidden)
         host.show(WKWebView(), service: .claude, animate: true)
         #expect(host.layer?.animation(forKey: "pageChange") != nil)
+        host.show(WKWebView(), service: .gemini, animate: false)
+        #expect(host.layer?.animation(forKey: "pageChange") == nil)
+        host.show(WKWebView(), service: .claude, animate: true)
+        host.show(nil, service: .grok, animate: true)
+        #expect(host.layer?.animation(forKey: "pageChange") == nil)
     }
 
     @Test func claudeGlassStaysBehindScrollingHistory() async throws {

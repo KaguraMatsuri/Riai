@@ -135,21 +135,7 @@ struct Workspace: View {
     private var session: BrowserSession { model.active }
     @Environment(\.colorScheme) private var colorScheme
 
-    // Reserve the traffic lights, navigation and the full set of trailing
-    // actions (including Share) even while a new page is still loading.
-    private struct ToolbarFit: Equatable {
-        let compact: Bool
-        let titleWidth: CGFloat
-
-        @MainActor init(width: CGFloat) {
-            compact = width < 1000
-            let picker = ServiceSwitcher.Strip.size(compact: compact).width
-            // 440 pt for the native groups and spacers, 44 for the title insets.
-            titleWidth = min(360, max(0, floor(width) - picker - 440 - 44))
-        }
-    }
-
-    @ViewState private var fit = ToolbarFit(width: 810)
+    @ViewState private var fit = ToolbarFit()
 
     private var servicePicker: some View {
         ServiceSwitcher(model: model, compact: fit.compact)
@@ -166,9 +152,9 @@ struct Workspace: View {
         let language = session.language
         PaneGrid(model: model)
         .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width in
-            let next = ToolbarFit(width: width)
-            if fit != next { fit = next }
+            fit.update(width: width)
         }
+        .onInteractiveResizeChange { fit.setResizing($0) }
         .toolbar(removing: .title)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -191,7 +177,7 @@ struct Workspace: View {
             ToolbarSpacer(.flexible, placement: .primaryAction)
             if model.visible.count == 1 && session.title != session.service.rawValue {
                 ToolbarItem(id: TitleBarDoubleClick.titleItemID, placement: .primaryAction) {
-                    PageTitle(session: session, maxWidth: fit.titleWidth)
+                    PageTitle(session: session, fit: fit)
                         .glassEffect(.regular, in: Capsule())
                 }
                 .sharedBackgroundVisibility(.hidden)
@@ -230,6 +216,9 @@ struct Workspace: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshLanguage()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)) { _ in
+            model.refreshAccent()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)) { _ in
             model.refreshAccent()
@@ -304,9 +293,41 @@ struct PageContent: View, Equatable {
     }
 }
 
+// Only PageTitle observes the continuous width. The toolbar groups depend
+// on the compact breakpoint and keep their identity during a resize.
+@MainActor @Observable
+private final class ToolbarFit {
+    private(set) var compact = true
+    private(set) var titleWidth: CGFloat = 0
+
+    @ObservationIgnored private var resizing = false
+    @ObservationIgnored private var lastWidth: CGFloat = 810
+
+    init() { update(width: lastWidth) }
+
+    func setResizing(_ active: Bool) {
+        resizing = active
+        if !active { update(width: lastWidth) }
+    }
+
+    func update(width: CGFloat) {
+        let narrow = width < 1000
+        // AppKit lays out the previous title before SwiftUI reports the new
+        // size. During a drag, allow for one more step of contraction.
+        let contraction = resizing ? max(0, lastWidth - width) : 0
+        lastWidth = width
+        let budget = max(narrow ? 810 : 1000, width - contraction)
+        if compact != narrow { compact = narrow }
+        let picker = ServiceSwitcher.Strip.size(compact: narrow).width
+        // Reserve all native actions (including Share) and the title insets.
+        let available = min(360, max(0, floor(budget) - picker - 440 - 44))
+        if titleWidth != available { titleWidth = available }
+    }
+}
+
 private struct PageTitle: View {
     let session: BrowserSession
-    let maxWidth: CGFloat
+    let fit: ToolbarFit
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -314,7 +335,7 @@ private struct PageTitle: View {
             .font(.system(size: 13, weight: .semibold))
             .lineLimit(1)
             .truncationMode(.tail)
-            .frame(maxWidth: maxWidth)
+            .frame(maxWidth: fit.titleWidth)
             .padding(.horizontal, 22)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
@@ -384,6 +405,7 @@ struct BrowserSurface: NSViewRepresentable {
             fitPage()
             page?.isHidden = false
             if outgoing !== page, outgoing?.superview === self { outgoing?.isHidden = true }
+            if !animate || page == nil { layer?.removeAnimation(forKey: "pageChange") }
             // A cold selection passes through nil before the new web view exists.
             guard page != nil else { return }
             service = next
@@ -391,18 +413,22 @@ struct BrowserSurface: NSViewRepresentable {
             let order = AIService.allCases
             let start = previous.flatMap { order.firstIndex(of: $0) } ?? 0
             let end = order.firstIndex(of: next) ?? 0
-            let direction = start <= end ? 1.0 : -1.0
-            let slide = CABasicAnimation(keyPath: "transform.translation.x")
-            slide.fromValue = direction * 9
-            slide.toValue = 0
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.86
-            fade.toValue = 1
+            // Rejoin the original slide and fade halfway through. Simply
+            // easing from the interrupted offset to zero loses all movement
+            // after a few rapid switches.
+            let current = layer?.animation(forKey: "pageChange") == nil ? nil : layer?.presentation()
             let transition = CAAnimationGroup()
             transition.duration = 0.16
-            slide.duration = transition.duration
-            fade.duration = transition.duration
-            transition.animations = [slide, fade]
+            func track(_ path: String, from: CGFloat, to: CGFloat, interrupted: CGFloat?) -> CAKeyframeAnimation {
+                let animation = CAKeyframeAnimation(keyPath: path)
+                animation.duration = transition.duration
+                animation.values = [interrupted ?? from, (from + to) / 2, to]
+                return animation
+            }
+            transition.animations = [
+                track("transform.translation.x", from: start <= end ? 9 : -9, to: 0, interrupted: current?.transform.m41),
+                track("opacity", from: 0.86, to: 1, interrupted: current.map { CGFloat($0.opacity) })
+            ]
             transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.3, 1)
             layer?.add(transition, forKey: "pageChange")
         }
@@ -418,7 +444,10 @@ struct BrowserSurface: NSViewRepresentable {
         // SwiftUI can keep an outgoing grid alive while the same page moves to a new host.
         guard single == (model.order.count == 1), model.visible.contains(service) else { return }
         host.draggingDivider = draggingDivider
-        guard host.active !== view else { return }
+        guard host.active !== view else {
+            if reduceMotion { host.layer?.removeAnimation(forKey: "pageChange") }
+            return
+        }
         host.show(view, service: service, animate: single && !reduceMotion)
         if !single { context.coordinator.stop() }
         guard let view else { return }

@@ -229,9 +229,13 @@ private struct PaneHeader<TitleGesture: Gesture>: View {
     let gesture: TitleGesture
 
     var body: some View {
+        GlassEffectContainer(spacing: 0) { controls }
+    }
+
+    private var controls: some View {
         let language = model.language
         let service = session.service
-        HStack(spacing: 0) {
+        return HStack(spacing: 0) {
             Button {
                 model.activate(service)
                 session.toggleSidebar()

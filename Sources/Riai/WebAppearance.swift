@@ -10,6 +10,7 @@ enum WebAppearance {
             const media = enabled ? 'all' : 'not all';
             if (style && style.media !== media) style.media = media;
             const root = document.documentElement;
+            root?.toggleAttribute('data-riai-reduce-transparency', reduceTransparency);
             if (root && root.style.getPropertyValue('--riai-system-accent') !== color) {
                 const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
                     <path d="M5 12h-2a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 3 2h10a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 13 12H8l-3 2.5z"
@@ -27,7 +28,7 @@ enum WebAppearance {
         return #"location.origin === 'https://\#(service.host)' && !/^\/(?:\#(routes))(?:\/|$)/i.test(location.pathname)"#
     }
 
-    static func install(for service: AIService, enabled: Bool, accent: String) -> String {
+    static func install(for service: AIService, enabled: Bool, accent: String, reduceTransparency: Bool = false) -> String {
         let sidebar = sidebarStyle(for: service)
         let stylesheet = palette + sidebar + popups(for: service) + menuItems + (service == .grok ? "" : controlMaterials(for: service))
         return #"""
@@ -37,7 +38,14 @@ enum WebAppearance {
             globalThis.riaiStyleEvents?.abort();
             const events = globalThis.riaiStyleEvents = new AbortController();
             // The isolated world belongs to this document and this pane.
-            let recentControl, foldStyle;
+            let recentControl, foldStyle, motionTarget, motionTimer;
+            const panelSelector = ':is(\#(sidebarSelector(for: service)))';
+            const stopMotion = () => {
+                motionTarget?.removeAttribute('data-riai-toggling');
+                motionTarget = null;
+                clearTimeout(motionTimer);
+            };
+            events.signal.addEventListener('abort', stopMotion, {once:true});
             \#(service == .grok ? "" : controlLookup(for: service))
             globalThis.riaiToggleSidebar = () => {
                 if (!(\#(pageCheck(service)))) return false;
@@ -56,6 +64,7 @@ enum WebAppearance {
                     return;
                 }
                 const enabled = \#(enabled);
+                const reduceTransparency = \#(reduceTransparency);
                 const color = '\#(accent)';
                 if (\#(service == .grok)) {
                     const chrome = document.createElement('style');
@@ -192,13 +201,12 @@ enum WebAppearance {
         document.getElementById('riai-glass-style')?.remove();
         document.getElementById('riai-page-style')?.remove();
         document.getElementById('riai-sidebar-controls')?.remove();
-        clearTimeout(globalThis.riaiMotionTimer);
-        document.documentElement?.removeAttribute('data-riai-toggling');
         globalThis.riaiCancelPendingSidebar?.();
         globalThis.riaiCloseDrawer?.(true);
         globalThis.riaiRestoreRail?.(true);
         document.getElementById('riai-fold-style')?.remove();
         document.querySelector('[data-riai-fold]')?.removeAttribute('data-riai-fold');
+        document.documentElement?.removeAttribute('data-riai-reduce-transparency');
         document.documentElement?.style.removeProperty('--riai-system-accent');
         document.documentElement?.style.removeProperty('--riai-chat-icon');
         """#
@@ -321,6 +329,17 @@ enum WebAppearance {
         """#
     }
 
+    private static let opaquePalette = """
+    --riai-blur: none;
+    --riai-control: light-dark(#fff, #3c3c40);
+    --riai-sidebar-fill: light-dark(#f4f4f7, #242427);
+    --riai-sidebar-shadow: inset 0 0 0 1px var(--riai-secondary);
+    --riai-popup-fill: light-dark(#fafafa, #29292c);
+    --riai-popup-shadow: 0 0 0 1px var(--riai-secondary), 0 6px 18px #0002;
+    --riai-drawer-fill: light-dark(#ebecf1, #28282e);
+    --riai-grok-fill: light-dark(#ebebef, #29292c);
+    """
+
     private static let palette = #"""
     :root {
         --riai-accent: var(--riai-system-accent, #007aff);
@@ -345,16 +364,13 @@ enum WebAppearance {
             inset 0 0 0 0.5px light-dark(#fffb, #ffffff1f),
             0 1px 4px #00000012, 0 12px 36px light-dark(#14142124, #0006);
     }
-    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-        :root {
-            --riai-blur: none;
-            --riai-control: light-dark(#fff, #3c3c40);
-            --riai-sidebar-fill: light-dark(#f4f4f7, #242427);
-            --riai-sidebar-shadow: inset 0 0 0 1px var(--riai-secondary);
-            --riai-popup-fill: light-dark(#fafafa, #29292c);
-            --riai-popup-shadow: 0 0 0 1px var(--riai-secondary), 0 6px 18px #0002;
-        }
+    @media (max-width: 760px) {
+        :root { --riai-blur: saturate(130%) blur(9px); }
     }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+        :root { \#(opaquePalette) }
+    }
+    :root[data-riai-reduce-transparency] { \#(opaquePalette) }
 
     """#
 
@@ -374,7 +390,7 @@ enum WebAppearance {
        static so scrolling and resizing don't sample a window-height backdrop. */
     :where(aside#app-sidebar) { position: relative; }
     @media (prefers-reduced-motion: no-preference) {
-        :where([data-riai-toggling] #app-sidebar) {
+        :where(#app-sidebar[data-riai-toggling], :root[data-riai-toggling] #app-sidebar) {
             transition: transform 210ms ease-out, translate 210ms ease-out, width 210ms ease-out;
         }
     }
@@ -385,6 +401,7 @@ enum WebAppearance {
     }
     aside#app-sidebar::before {
         \#(glassPanel)
+        background: var(--riai-grok-fill, var(--riai-sidebar-fill));
     }
     #app-sidebar > div:first-child:has(> header) {
         box-sizing: border-box;
@@ -481,13 +498,6 @@ enum WebAppearance {
     }
     #app-sidebar [data-scroll-fade-viewport]::-webkit-scrollbar-track { background: transparent; }
 
-    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-        aside#app-sidebar::before {
-            background: light-dark(#ebebef, #29292c);
-            box-shadow: inset 0 0 0 1px var(--riai-secondary);
-        }
-    }
-
     """#
 
     // Style only the site's own navigation surface. In compact panels the site
@@ -563,17 +573,16 @@ enum WebAppearance {
                 background-color: light-dark(#ebecf1, #28282e) !important;
                 box-shadow: var(--riai-popup-shadow) !important;
             }
-            @media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-                :root \#(shell):is([data-riai-drawer], [role="dialog"], .mat-drawer-over, [aria-modal="true"]) {
-                    background-color: light-dark(#ebecf1e0, #28282ee8) !important;
-                    -webkit-backdrop-filter: var(--riai-blur) !important;
-                    backdrop-filter: var(--riai-blur) !important;
-                }
+            :root \#(shell):is([data-riai-drawer], [role="dialog"], .mat-drawer-over, [aria-modal="true"]) {
+                background-color: var(--riai-drawer-fill, light-dark(#ebecf1e0, #28282ee8)) !important;
+                -webkit-backdrop-filter: var(--riai-blur) !important;
+                backdrop-filter: var(--riai-blur) !important;
             }
         }
         @media (prefers-reduced-motion: no-preference) {
             /* Zero specificity preserves site transitions and drag overrides. */
-            :where([data-riai-toggling]) :where(\#(selector)) {
+            :where([data-riai-toggling]):where(\#(selector)),
+            :where(:root[data-riai-toggling]) :where(\#(selector)) {
                 transition: transform 210ms ease-out, translate 210ms ease-out,
                     width 210ms ease-out, margin-inline-start 210ms ease-out;
             }
@@ -689,6 +698,9 @@ enum WebAppearance {
         [role="listbox"]:is([data-side], [data-open], [data-state="open"])
     ):not([role="presentation"], [data-grok-overlay], [data-dialog-overlay],
            [data-base-ui-focus-guard], [data-base-ui-portal],
+           :is([data-base-ui-portal], [data-radix-popper-content-wrapper]) [role="menu"]:not(:has(> *)),
+           [data-base-ui-focusable][data-side]:not([role]):has(> [role="menu"]),
+           [data-radix-popper-content-wrapper] > [data-side]:not([role]):has(> [role="menu"]),
            .cdk-overlay-container, .cdk-overlay-connected-position-bounding-box, .cdk-global-overlay-wrapper,
            .cdk-overlay-backdrop, .cdk-overlay-popover, .cdk-overlay-pane,
            :is([role="dialog"],[role="alertdialog"],[role="tooltip"]):has(.mat-mdc-dialog-surface, .mat-mdc-tooltip-surface),
@@ -713,9 +725,6 @@ enum WebAppearance {
         """# : ""
         let popup = surface + closing
         return #"""
-        @media (max-width: 760px) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-            :root { --riai-blur: saturate(130%) blur(9px); }
-        }
         /* Match the surface, not its portal, focus guards, backdrop or positioning
            wrapper. A list of results inside a dialog shares the dialog's glass. */
         :root \#(popup) {
@@ -806,46 +815,56 @@ enum WebAppearance {
     const reusable = button => !button.closest('aside,dialog,[role=dialog]') &&
         (button.matches(stable) || (innerWidth >= 768 &&
             button.matches('button[aria-controls~="ds-sidebar"]:not([data-testid],[aria-label])')));
-    const clickSidebar = button => {
-        const root = document.documentElement;
-        clearTimeout(globalThis.riaiMotionTimer);
-        if (!root.hasAttribute('data-riai-toggling')) root.setAttribute('data-riai-toggling','');
-        globalThis.riaiMotionTimer = setTimeout(() => {
-            root.removeAttribute('data-riai-toggling');
-        }, 380);
+    const visible = el => {
+        if (!el || el.closest('[inert],[hidden]') || el.parentElement?.closest('[aria-hidden=true]')) return false;
+        const box = el.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && box.left < innerWidth && box.right > 0 &&
+            box.top < innerHeight && box.bottom > 0 && getComputedStyle(el).visibility === 'visible';
+    };
+    // Scope style invalidation to the panel. A drawer that has not yet
+    // mounted still needs the document fallback for its first transition.
+    const motionPanel = button => {
+        const id = button.getAttribute('aria-controls');
+        const linked = id && document.getElementById(id);
+        if (linked && linked.matches(panelSelector)) return linked;
+        return button.closest(panelSelector) || document.querySelector(panelSelector) || document.documentElement;
+    };
+    const clickSidebar = (button, target = motionPanel(button)) => {
+        clearTimeout(motionTimer);
+        if (motionTarget !== target) {
+            motionTarget?.removeAttribute('data-riai-toggling');
+            motionTarget = target;
+            target.setAttribute('data-riai-toggling','');
+        }
+        motionTimer = setTimeout(stopMotion, 380);
         if (recentControl?.button.deref() !== button) {
-            recentControl = null;
-            if (reusable(button)) {
-                // Check the short ancestor path for responsive style changes
-                // without unhiding controls and forcing a layout on each click.
-                const path = [];
-                for (let el = button; el; el = el.parentElement) {
-                    path.push([new WeakRef(el), el.className, el.getAttribute('style')]);
-                }
-                recentControl = {button:path[0][0], path, page:location.href, width:innerWidth, height:innerHeight};
-            }
+            recentControl = reusable(button) ? {
+                button:new WeakRef(button), panel:new WeakRef(target),
+                page:location.href, width:innerWidth, height:innerHeight
+            } : null;
         }
         button.click();
     };
     if (recentControl) {
-        const {button:ref, path, page, width, height} = recentControl;
+        const {button:ref, panel:previous, page, width, height} = recentControl;
         const button = ref.deref();
-        let ancestor = button;
-        if (button?.isConnected && page === location.href && width === innerWidth && height === innerHeight &&
-            reusable(button) && !button.matches(':disabled,[aria-disabled=true]') &&
-            path.every(([node, cls, style]) => {
-                const el = ancestor;
-                if (!el || node.deref() !== el) return false;
-                ancestor = el.parentElement;
-                return el.className === cls && el.getAttribute('style') === style;
-            }) &&
-            !button.closest('[inert],[hidden],[aria-hidden=true]') &&
-            !document.querySelector('dialog[open],[aria-modal=true]') &&
-            (document.documentElement.hasAttribute('data-riai-toggling') ||
-                measureControls([button], () => button.getClientRects().length &&
-                    getComputedStyle(button).visibility === 'visible'))) {
-            clickSidebar(button);
-            return true;
+        const target = previous.deref();
+        // Body classes often change on every toggle. Check the actual control
+        // and viewport instead of invalidating on unrelated ancestor styles.
+        if (button?.isConnected && target?.isConnected && page === location.href &&
+            width === innerWidth && height === innerHeight &&
+            reusable(button) && !button.matches(':disabled,[aria-disabled=true],[aria-hidden=true]') &&
+            !document.querySelector('dialog[open],[aria-modal=true],[data-testid="close-sidebar-button"],' +
+                '[data-testid="sidebar-mobile-close-button"],[data-testid="sidebar-close-button"],' +
+                '[data-testid="close-sidebar"],[data-test-id="side-nav-close-button"]') &&
+            measureControls([button], () => visible(button))) {
+            // If the first click created a drawer, move the fallback marker
+            // onto it before starting the next burst.
+            const resolved = target === document.documentElement && !motionTarget ? motionPanel(button) : target;
+            if (resolved === target) {
+                clickSidebar(button, target);
+                return true;
+            }
         }
         recentControl = null;
     }
@@ -951,19 +970,13 @@ enum WebAppearance {
         if service == .grok { return grokToggle }
         return #"""
         \#(sidebarClick)
-        const panel = ':is(\#(sidebarSelector(for: service)))';
+        const panel = panelSelector;
         if (globalThis.riaiCloseDrawer) {
             globalThis.riaiCloseDrawer(false, true);
             return true;
         }
         if (globalThis.riaiRestoreRail?.()) return true;
         const buttons = 'button, [role="button"]';
-        const visible = el => {
-            if (!el || el.closest('[inert],[hidden]') || el.parentElement?.closest('[aria-hidden=true]')) return false;
-            const box = el.getBoundingClientRect();
-            return box.width > 0 && box.height > 0 && box.left < innerWidth && box.right > 0 &&
-                box.top < innerHeight && box.bottom > 0 && getComputedStyle(el).visibility === 'visible';
-        };
         // Prefer stable control identifiers. Also recognise labelled close
         // buttons inside an open drawer, which may be covering the opener.
         const sidebarLabels = [
@@ -1007,7 +1020,7 @@ enum WebAppearance {
             clickSidebar(button);
             return true;
         }
-        if (document.documentElement.hasAttribute('data-riai-toggling')) return waitForControl(findControl);
+        if (motionTarget) return waitForControl(findControl);
         \#(service == .chatGPT ? compactChatSidebar : "")
         if (innerWidth < 768) return waitForControl(findControl);
         // The ChatGPT guest desktop ships a fixed history and shortcut rail

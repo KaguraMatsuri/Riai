@@ -121,6 +121,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var pendingTitle: Task<Void, Never>?
     @ObservationIgnored private var lastPageTitle: String?
     @ObservationIgnored private var appliedAccent = "#007aff"
+    @ObservationIgnored private var reduceTransparency = false
     @ObservationIgnored var openExternalURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored private var popup: NSWindow?
     @ObservationIgnored private var popupClose: NSObjectProtocol?
@@ -165,6 +166,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.preferences.inactiveSchedulingPolicy = .throttle
         appliedAccent = websiteAccent(in: NSApplication.shared.effectiveAppearance)
+        reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         configurePageScripts(configuration.userContentController)
         let browser = WKWebView(frame: .zero, configuration: configuration)
         browser.allowsBackForwardNavigationGestures = true
@@ -195,9 +197,14 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
 
+    private var appearanceScript: String {
+        WebAppearance.install(for: service, enabled: usesGlassStyle, accent: appliedAccent,
+                              reduceTransparency: reduceTransparency)
+    }
+
     private func configurePageScripts(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
-        let script = WebAppearance.install(for: service, enabled: usesGlassStyle, accent: appliedAccent)
+        let script = appearanceScript
         controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
             forMainFrameOnly: true, in: .defaultClient))
     }
@@ -216,15 +223,18 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     func refreshWebsiteAccent(force: Bool = false) {
         guard let view else { return }
         let accent = websiteAccent(in: view.effectiveAppearance)
-        if appliedAccent != accent {
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if appliedAccent != accent || reduced != reduceTransparency {
             appliedAccent = accent
+            reduceTransparency = reduced
             configurePageScripts(view.configuration.userContentController)
         } else if !force {
             return
         }
         guard committed, let url = view.url, service.destination(url) == .web else { return }
         view.callAsyncJavaScript(WebAppearance.update(for: service),
-            arguments: ["enabled": usesGlassStyle, "color": accent], in: nil, in: .defaultClient, completionHandler: nil)
+            arguments: ["enabled": usesGlassStyle, "color": accent, "reduceTransparency": reduced],
+            in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func shutDown() {
@@ -338,7 +348,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
            previous.host() == service.host, url.host() == service.host,
            previousDestination != pageDestination {
             let script = pageDestination == .web
-                ? WebAppearance.install(for: service, enabled: usesGlassStyle, accent: appliedAccent)
+                ? appearanceScript
                 : WebAppearance.remove(for: service)
             view.callAsyncJavaScript(script, arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
         }

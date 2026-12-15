@@ -292,6 +292,7 @@ struct ServiceSwitcher: NSViewRepresentable {
                 indicator.layer?.removeAllAnimations()
                 glint.removeAllAnimations()
             }
+            self.reduceMotion = reduceMotion
             let resized = self.compact != compact
             if !enabled || resized || (press != nil && selected != service) { cancelPress() }
             if resized {
@@ -299,7 +300,6 @@ struct ServiceSwitcher: NSViewRepresentable {
                 arrangeButtons()
                 place(over: buttons[index].frame, animate: false)
             }
-            self.reduceMotion = reduceMotion
             if usesSolidFill != reduceTransparency {
                 usesSolidFill = reduceTransparency
                 applyTint()

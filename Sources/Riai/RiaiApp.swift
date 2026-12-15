@@ -230,7 +230,13 @@ struct Workspace: View {
     }
 }
 
-struct PageContent: View {
+struct PageContent: View, Equatable {
+    // Geometry changes belong to the grid. The page observes its session directly.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.session === rhs.session &&
+        lhs.single == rhs.single && lhs.draggingDivider == rhs.draggingDivider
+    }
+
     let model: WorkspaceModel
     let session: BrowserSession
     let single: Bool
@@ -324,7 +330,7 @@ struct BrowserSurface: NSViewRepresentable {
         // so the web view never has to wait for an independent resize timer.
         override func resizeSubviews(withOldSize oldSize: NSSize) {
             if inLiveResize || draggingDivider {
-                needsLayout = true
+                if !needsLayout { needsLayout = true }
             } else {
                 fitPage()
             }

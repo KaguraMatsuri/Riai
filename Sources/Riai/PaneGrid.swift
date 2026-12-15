@@ -123,6 +123,7 @@ struct PaneGrid: View {
                             .allowsHitTesting(multi)
                             .accessibilityHidden(!multi)
                         PageContent(model: model, session: pane, single: false, draggingDivider: resizing != nil)
+                            .equatable()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(width: frame.width, height: frame.height)
@@ -205,7 +206,16 @@ struct PaneGrid: View {
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("panes"))
                 .updating($resizing) { event, state, transaction in
                     transaction.disablesAnimations = true
-                    state = position(event.translation)
+                    let next = position(event.translation)
+                    if let current = state {
+                        let full = column ? size.width : size.height
+                        let gap = column ? rect.width : rect.height
+                        func edge(_ point: CGPoint) -> CGFloat {
+                            PaneFrames.length(full, column ? point.x : point.y, gap: gap, column: column)
+                        }
+                        if edge(current) == edge(next) { return }
+                    }
+                    state = next
                 }
                 .onEnded { event in model.split = position(event.translation) })
             .position(x: rect.midX, y: rect.midY)

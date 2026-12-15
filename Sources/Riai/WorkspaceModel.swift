@@ -4,7 +4,7 @@ import WebKit
 @MainActor @Observable
 final class WorkspaceModel {
     // Keep layout preferences separate from the website profiles and chat history.
-    private struct Layout: Codable, Equatable {
+    private struct Layout: Codable, Equatable, Sendable {
         var order: [AIService] = [.grok]
         var selected = AIService.grok
         var expanded = false
@@ -18,6 +18,13 @@ final class WorkspaceModel {
     }
 
     private static let layoutKey = "workspaceLayout.v1"
+    // One FIFO for all workspace instances. No work here waits on the UI.
+    private static let layoutWrites: DispatchQueue = {
+        let queue = DispatchQueue(label: "Riai.layout", qos: .utility)
+        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                   object: nil, queue: nil) { _ in queue.sync {} }
+        return queue
+    }()
     private let defaults: UserDefaults
     private let sessions: [AIService: BrowserSession]
     private var layout: Layout
@@ -50,6 +57,7 @@ final class WorkspaceModel {
     // Sessions stay lightweight until the main window starts loading pages.
     init(defaults: UserDefaults = .standard, temporary: Bool = false) {
         self.defaults = defaults
+        Self.layoutWrites.sync {}
         if let data = defaults.data(forKey: Self.layoutKey),
            let saved = try? PropertyListDecoder().decode(Layout.self, from: data), saved.valid {
             layout = saved
@@ -105,7 +113,13 @@ final class WorkspaceModel {
         for service in visible where !previous.contains(service) {
             session(service).resumeDiscardedPage()
         }
-        defaults.set(try? PropertyListEncoder().encode(next), forKey: Self.layoutKey)
+        // UserDefaults supports concurrent access. Only send the immutable
+        // snapshot and the store, never the observable workspace or web views.
+        nonisolated(unsafe) let store = defaults
+        Self.layoutWrites.async { [next, key = Self.layoutKey] in
+            guard let data = try? PropertyListEncoder().encode(next) else { return }
+            store.set(data, forKey: key)
+        }
     }
 
     func activate(_ service: AIService) {
@@ -178,6 +192,7 @@ final class WorkspaceModel {
     func resetWorkspace() {
         guard !clearing else { return }
         layout = Layout()
+        Self.layoutWrites.sync {}
         defaults.removeObject(forKey: Self.layoutKey)
         for pane in sessions.values { pane.pageZoom = 1 }
     }

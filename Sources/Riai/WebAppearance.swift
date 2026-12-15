@@ -29,7 +29,7 @@ enum WebAppearance {
 
     static func install(for service: AIService, enabled: Bool, accent: String) -> String {
         let sidebar = sidebarStyle(for: service)
-        let stylesheet = palette + sidebar + popups + menuItems + (service == .grok ? "" : controlMaterials(for: service))
+        let stylesheet = palette + sidebar + popups(for: service) + menuItems + (service == .grok ? "" : controlMaterials(for: service))
         return #"""
         (() => {
             if (!(\#(pageCheck(service)))) return;
@@ -275,13 +275,24 @@ enum WebAppearance {
         else node.querySelectorAll(topBar).forEach(scanButtons);
     };
     const observer = new MutationObserver(records => {
+        const changed = new Set();
+        const added = new Set();
         for (const {target, addedNodes} of records) {
             if (target.nodeType === 1) {
                 if (target.closest(excluded)) continue;
                 const button = target.closest(buttons);
-                if (button && button.closest(topBar)) checkButton(button);
+                if (button && button.closest(topBar)) changed.add(button);
             }
-            addedNodes.forEach(scan);
+            for (const node of addedNodes) {
+                if (node.nodeType === 1 && node.isConnected) added.add(node);
+            }
+        }
+        changed.forEach(checkButton);
+        for (const node of added) {
+            // A single DOM commit can report the header and each of its children.
+            let parent = node.parentElement;
+            while (parent && !added.has(parent) && !changed.has(parent)) parent = parent.parentElement;
+            if (!parent) scan(node);
         }
     });
     observer.observe(document, {childList:true, subtree:true});
@@ -302,6 +313,7 @@ enum WebAppearance {
         """# : ""
         return #"""
         \#(promotion)
+        \#(service == .chatGPT ? chatTitleStyle : "")
         \#(service == .chatGPT ? compactDrawerStyle : "")
         :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"],[data-riai-measure])\#(wrapper) {
             display: none !important;
@@ -690,49 +702,59 @@ enum WebAppearance {
            :is(dialog, [role="dialog"], [role="menu"], [popover]) [role="listbox"])
     """#
 
-    private static let popups = #"""
-    @media (max-width: 760px) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
-        :root { --riai-blur: saturate(130%) blur(9px); }
-    }
-    /* Match the surface, not its portal, focus guards, backdrop or positioning
-       wrapper. A list of results inside a dialog shares the dialog's glass. */
-    :root \#(surface) {
-        background: var(--riai-popup-fill) !important;
-        -webkit-backdrop-filter: var(--riai-blur) !important;
-        backdrop-filter: var(--riai-blur) !important;
-        border-color: light-dark(#00000014, #ffffff21) !important;
-        border-radius: var(--riai-popup-radius, 18px) !important;
-        box-shadow: var(--riai-popup-shadow) !important;
-    }
-    :is(dialog, [role="dialog"], [role="alertdialog"]) { --riai-popup-radius: 24px; }
-    [role="tooltip"], .mat-mdc-tooltip-surface {
-        --riai-popup-radius: 10px;
-        color: var(--riai-ink) !important;
-    }
-    /* Keep Grok's transition durations and geometry. In particular, zero
-       duration when dragging the divider must stay zero. */
-    @media (prefers-reduced-motion: no-preference) {
-        #app-sidebar, #app-sidebar > div:first-child:has(> header) {
-            transition-timing-function: cubic-bezier(.28, .72, .26, 1) !important;
+    private static func popups(for service: AIService) -> String {
+        // A portal can keep its sized container after the last menu row exits.
+        let closing = service == .chatGPT ? #"""
+        :not([data-state="closed"],[data-closed],[data-ending-style],[hidden],
+             [role="menu"]:empty,[data-base-ui-focusable]:empty,
+             [data-base-ui-portal] [data-ending-style] *,
+             [data-radix-popper-content-wrapper] [data-state="closed"] *)
+        """# : ""
+        let popup = surface + closing
+        return #"""
+        @media (max-width: 760px) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+            :root { --riai-blur: saturate(130%) blur(9px); }
         }
-        :where(#app-sidebar button, [data-leading-chrome] button, [role="menu"] [role^="menuitem"]) {
-            transition: background-color 105ms ease-out;
+        /* Match the surface, not its portal, focus guards, backdrop or positioning
+           wrapper. A list of results inside a dialog shares the dialog's glass. */
+        :root \#(popup) {
+            background: var(--riai-popup-fill) !important;
+            -webkit-backdrop-filter: var(--riai-blur) !important;
+            backdrop-filter: var(--riai-blur) !important;
+            border-color: light-dark(#00000014, #ffffff21) !important;
+            border-radius: var(--riai-popup-radius, 18px) !important;
+            box-shadow: var(--riai-popup-shadow) !important;
         }
-        :where(\#(surface)) {
-            transition: opacity 130ms ease-out;
+        :is(dialog, [role="dialog"], [role="alertdialog"]) { --riai-popup-radius: 24px; }
+        [role="tooltip"], .mat-mdc-tooltip-surface {
+            --riai-popup-radius: 10px;
+            color: var(--riai-ink) !important;
         }
-        @starting-style {
-            :where(\#(surface)) {
-                opacity: 0;
+        /* Keep Grok's transition durations and geometry. In particular, zero
+           duration when dragging the divider must stay zero. */
+        @media (prefers-reduced-motion: no-preference) {
+            #app-sidebar, #app-sidebar > div:first-child:has(> header) {
+                transition-timing-function: cubic-bezier(.28, .72, .26, 1) !important;
+            }
+            :where(#app-sidebar button, [data-leading-chrome] button, [role="menu"] [role^="menuitem"]) {
+                transition: background-color 105ms ease-out;
+            }
+            :where(\#(popup)) {
+                transition: opacity 130ms ease-out;
+            }
+            @starting-style {
+                :where(\#(popup)) {
+                    opacity: 0;
+                }
             }
         }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        #app-sidebar, #app-sidebar > div:first-child:has(> header) {
-            transition-duration: 0s !important;
+        @media (prefers-reduced-motion: reduce) {
+            #app-sidebar, #app-sidebar > div:first-child:has(> header) {
+                transition-duration: 0s !important;
+            }
         }
+        """#
     }
-    """#
 
     // Model headers can be siblings of the slider, outside its track.
     private static let slider = #"""
@@ -775,7 +797,7 @@ enum WebAppearance {
         try { return read(candidates); }
         finally { for (const el of candidates) el.removeAttribute('data-riai-measure'); }
     };
-    // Reuse only a two-way switch during the current burst. Drawer openers
+    // Reuse only a two-way switch. Drawer openers
     // and close buttons can coexist, so always resolve those from the page.
     const stable = 'button:is([aria-controls="app-sidebar"],[aria-keyshortcuts~="Meta+B"],' +
         '[data-testid="sidebar-toggle"],[data-testid="sidebar-toggle-button"],[data-testid="toggle-sidebar"],' +
@@ -788,31 +810,39 @@ enum WebAppearance {
         clearTimeout(globalThis.riaiMotionTimer);
         if (!root.hasAttribute('data-riai-toggling')) root.setAttribute('data-riai-toggling','');
         globalThis.riaiMotionTimer = setTimeout(() => {
-            recentControl = null;
             root.removeAttribute('data-riai-toggling');
         }, 380);
-        if (recentControl?.button !== button) {
+        if (recentControl?.button.deref() !== button) {
             recentControl = null;
             if (reusable(button)) {
                 // Check the short ancestor path for responsive style changes
                 // without unhiding controls and forcing a layout on each click.
                 const path = [];
-                for (let el = button; el && el !== document.body; el = el.parentElement) {
-                    path.push([el, el.parentElement, el.className, el.getAttribute('style')]);
+                for (let el = button; el; el = el.parentElement) {
+                    path.push([new WeakRef(el), el.className, el.getAttribute('style')]);
                 }
-                recentControl = {button, path, page:location.href, width:innerWidth, height:innerHeight};
+                recentControl = {button:path[0][0], path, page:location.href, width:innerWidth, height:innerHeight};
             }
         }
         button.click();
     };
     if (recentControl) {
-        const {button, path, page, width, height} = recentControl;
-        if (button.isConnected && page === location.href && width === innerWidth && height === innerHeight &&
+        const {button:ref, path, page, width, height} = recentControl;
+        const button = ref.deref();
+        let ancestor = button;
+        if (button?.isConnected && page === location.href && width === innerWidth && height === innerHeight &&
             reusable(button) && !button.matches(':disabled,[aria-disabled=true]') &&
-            path.every(([el, parent, cls, style]) => el.parentElement === parent &&
-                el.className === cls && el.getAttribute('style') === style) &&
+            path.every(([node, cls, style]) => {
+                const el = ancestor;
+                if (!el || node.deref() !== el) return false;
+                ancestor = el.parentElement;
+                return el.className === cls && el.getAttribute('style') === style;
+            }) &&
             !button.closest('[inert],[hidden],[aria-hidden=true]') &&
-            !document.querySelector('dialog[open],[aria-modal=true]')) {
+            !document.querySelector('dialog[open],[aria-modal=true]') &&
+            (document.documentElement.hasAttribute('data-riai-toggling') ||
+                measureControls([button], () => button.getClientRects().length &&
+                    getComputedStyle(button).visibility === 'visible'))) {
             clickSidebar(button);
             return true;
         }
@@ -1074,6 +1104,13 @@ enum WebAppearance {
     const guestRail = disabled && document.querySelector(
         'aside#ds-sidebar:has([data-mobile-auth-entry-point="sidebar_bottom_unit"]):has(button[aria-controls~="ds-sidebar"]:disabled)'
     );
+    """#
+
+    private static let chatTitleStyle = #"""
+    :is(header,#page-header,[role="banner"])
+      :is([data-testid="conversation-title"],[data-testid="conversation-title-button"],[data-testid="chat-title"],
+          button[aria-haspopup="menu"]:has([data-testid="conversation-title"],[data-testid="chat-title"])
+      ):not(nav *,aside *,article *) { display: none !important; }
     """#
 
     // The drawer may open many times without navigating. Keep its inactive

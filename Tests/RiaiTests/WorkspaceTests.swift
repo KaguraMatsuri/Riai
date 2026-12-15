@@ -361,6 +361,42 @@ extension WorkspaceTests {
         #expect(WorkspaceModel(defaults: defaults, temporary: true).visible == [.grok])
     }
 
+    @Test func sidebarCacheSurvivesMotionAndRejectsReplacedControls() async throws {
+        _ = NSApplication.shared
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        web.loadHTMLString("""
+            <title>Ready</title>
+            <header><button aria-controls="ds-sidebar" onclick="document.title+='!'">Toggle</button></header>
+            """, baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && web.title == "Ready" && !web.isLoading }
+        pane.toggleSidebar()
+        try await wait { web.title == "Ready!" }
+        let scans = try await web.callAsyncJavaScript("""
+            for (let i = 0; i < 100 && document.documentElement.hasAttribute('data-riai-toggling'); i++)
+                await new Promise(resolve => setTimeout(resolve, 10));
+            if (document.documentElement.hasAttribute('data-riai-toggling')) return -1;
+            const query = document.querySelectorAll;
+            let count = 0;
+            document.querySelectorAll = function(...args) { count++; return query.apply(this, args); };
+            try { globalThis.riaiToggleSidebar(); } finally { delete document.querySelectorAll; }
+            return count;
+            """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        #expect(scans as? Int == 0)
+        try await wait { web.title == "Ready!!" }
+        _ = try await web.evaluateJavaScript("""
+            const old = document.querySelector('header button');
+            const next = old.cloneNode(true);
+            next.onclick = () => document.title = 'New';
+            old.replaceWith(next);
+            """)
+        pane.toggleSidebar()
+        try await wait { web.title == "New" }
+    }
+
     @Test func rapidSidebarClicksReachCurrentButton() async throws {
         _ = NSApplication.shared
         let controls: [AIService: String] = [
@@ -941,6 +977,40 @@ extension WorkspaceTests {
             _ = try await web.evaluateJavaScript("document.getElementById('\(id)').click()")
             try await wait { web.title == id.capitalized }
         }
+    }
+
+    @Test func chatGPTTitleAndClosingPopupLeaveOtherControlsIntact() async throws {
+        _ = NSApplication.shared
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        web.frame = NSRect(x: 0, y: 0, width: 900, height: 640)
+        web.loadHTMLString("""
+            <title>Controls</title>
+            <header><button id=duplicate aria-haspopup=menu><span data-testid=conversation-title>Title</span></button>
+            <button id=model aria-haspopup=menu>Model</button><button id=share>Share</button></header>
+            <article><header><span id=quote data-testid=conversation-title>Quote</span></header></article>
+            <div data-base-ui-portal><div id=popup role=menu data-side=bottom data-base-ui-focusable>
+            <button role=menuitem>Action</button></div></div>
+            """, baseURL: AIService.chatGPT.home)
+        try await wait { !web.isLoading && web.title == "Controls" }
+        let result = try await web.evaluateJavaScript("""
+            (() => {
+                const glass = () => getComputedStyle(popup).boxShadow !== 'none';
+                if (duplicate.offsetWidth || !model.offsetWidth || !share.offsetWidth || !quote.offsetWidth) return false;
+                if (!glass()) return false;
+                for (const attr of ['data-ending-style','data-closed','data-state']) {
+                    popup.setAttribute(attr, 'closed');
+                    if (glass() || getComputedStyle(popup).backdropFilter !== 'none') return false;
+                    popup.removeAttribute(attr);
+                    if (!glass()) return false;
+                }
+                popup.replaceChildren();
+                return !glass();
+            })()
+            """)
+        #expect(result as? Bool == true)
     }
 
     @Test func popupGlassStaysOffPositioningContainers() async throws {

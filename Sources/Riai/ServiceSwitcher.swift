@@ -231,7 +231,8 @@ struct ServiceSwitcher: NSViewRepresentable {
                 rect.origin.x = x - rect.width / 2
             }
             showSelection(index)
-            indicator.alphaValue = inRange ? 1 : 0.4
+            let opacity: CGFloat = inRange ? 1 : 0.4
+            if indicator.alphaValue != opacity { indicator.alphaValue = opacity }
             place(over: rect, animate: false)
         }
 
@@ -323,6 +324,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             guard let layer = indicator.layer else { return }
             let lifted = press != nil
             let rect = lifted ? target.insetBy(dx: -2, dy: -3) : target
+            if indicator.frame == rect && layer.animationKeys() == nil && glint.animationKeys() == nil { return }
             let from = layer.animation(forKey: "position.x") != nil
                 ? (layer.presentation()?.frame ?? indicator.frame) : indicator.frame
             CATransaction.begin()

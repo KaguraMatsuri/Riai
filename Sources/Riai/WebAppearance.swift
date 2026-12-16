@@ -590,17 +590,42 @@ enum WebAppearance {
         """#
     }
 
+    // The account picker can open on the chat URL without a navigation.
+    // Match auth controls and composite avatar rows without reading account text.
+    private static let chatAccountDialog = #"""
+    :is(dialog,[role="dialog"],[aria-modal="true"]):has(
+        [data-testid*="login" i], [data-testid*="sign-up" i], [data-testid*="signup" i],
+        [data-testid*="account-picker" i], [data-testid*="account-chooser" i],
+        a[href^="/auth/"], form[action*="/auth/"], input[autocomplete="username"],
+        button[data-w-component="button"]:first-child:not(:only-child) img, button[data-w-component="button"] [data-testid*="avatar"]
+    )
+    """#
+
     // Paint chrome and action buttons only. Conversation links, inline
     // controls, search results and menu rows own their own selection states.
     private static func controlMaterials(for service: AIService) -> String {
         let actions: String
         var underlay = ""
+        var exclusions = ""
         switch service {
         case .grok: return ""
         case .chatGPT:
+            exclusions = #"""
+            :not(\#(chatAccountDialog) *,
+                 :is(#ds-sidebar,#stage-slideover-sidebar,[data-slot="sidebar"],[data-testid="sidebar"]):has(
+                     [data-mobile-auth-entry-point="sidebar_bottom_unit"],[data-testid="login-button"]) *)
+            """#
             // Desktop shortcuts can be siblings of the history, not its children.
             // The top and bottom scrims in both layouts cover the sidebar tint.
             underlay = #"""
+            /* History mounts inside new wrappers after sign-in. Leave row
+               backgrounds and sticky action controls owned by the site. */
+            :root :is(#ds-sidebar,#stage-slideover-sidebar,[data-testid="history-sidebar"],[data-slot="sidebar"])
+                :is(div,section):has(> nav, > div > nav),
+            :root :is(#ds-sidebar,#stage-slideover-sidebar,[data-testid="history-sidebar"],[data-slot="sidebar"])
+                :is(nav,[role="navigation"],div.overflow-y-auto,div.overflow-auto,[data-radix-scroll-area-viewport]):has(a[href^="/c/"], a[href^="/g/"]) {
+                background: transparent !important;
+            }
             :root div:has(> #ds-sidebar):has(> nav[data-slot="sidebar-rail"]),
             :root #ds-sidebar > div > span[aria-hidden="true"],
             :root #ds-sidebar > div > div > span[aria-hidden="true"],
@@ -660,7 +685,7 @@ enum WebAppearance {
             [role="dialog"] button[data-w-component="button"]
         ):not(\#(sliderParts),:disabled,[aria-disabled="true"],[role^="menuitem"],[role="option"],
               [type="submit"],[data-variant="destructive"],[data-variant="primary"],[data-variant="danger"],
-              [role="menu"] *,[role="listbox"] *,[role="menuitem"] *,[aria-pressed="true"]) {
+              [role="menu"] *,[role="listbox"] *,[role="menuitem"] *,[aria-pressed="true"])\#(exclusions) {
             color: var(--riai-ink) !important;
             border-radius: 999px !important;
             border-color: transparent !important;
@@ -718,7 +743,8 @@ enum WebAppearance {
         // Base UI can start closing the positioner before unmounting its menu.
         // Restrict ancestor checks to the portal so other menus stay active.
         let closing = service == .chatGPT ? #"""
-        :not([data-state="closed"],[data-closed],[data-ending-style],[hidden],
+        :not(\#(chatAccountDialog),\#(chatAccountDialog) *,
+             [data-state="closed"],[data-closed],[data-ending-style],[hidden],
              [role="menu"]:empty,[data-base-ui-focusable]:empty,
              :is([data-base-ui-portal], [data-base-ui-portal] *):is([data-ending-style],[data-closed],[data-state="closed"]) *,
              [data-radix-popper-content-wrapper] [data-state="closed"] *)

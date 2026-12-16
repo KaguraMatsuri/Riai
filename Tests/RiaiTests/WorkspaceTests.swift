@@ -1877,6 +1877,47 @@ extension WorkspaceTests {
         try await wait { web.title == "Home" }
     }
 
+    @Test func chatGPTAccountAndHistoryKeepSeparateMaterials() async throws {
+        _ = NSApplication.shared
+        for (width, theme) in [(570, "light"), (570, "dark"), (1080, "light"), (1080, "dark")] {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: .chatGPT, enabled: true, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 700), configuration: config)
+            web.loadHTMLString("""
+                <html class="\(theme)"><title>Ready</title><style>button,a { box-shadow:none } .back {background:white}</style>
+                <aside id=ds-sidebar><nav><a href="/">New</a><a href="/settings">Settings</a></nav>
+                  <button data-mobile-auth-entry-point=sidebar_bottom_unit>Login</button></aside>
+                <div role=dialog><button data-w-component=button><img alt="">Account</button>
+                  <button data-w-component=button aria-label=Close></button>
+                  <button data-testid=login-button data-w-component=button>Login</button></div>
+                <div role=dialog id=normal><footer><button>Cancel</button></footer></div>
+                """, baseURL: AIService.chatGPT.home)
+            try await wait { !web.isLoading && web.title == "Ready" }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                    const css = s => getComputedStyle(document.querySelector(s));
+                    const glass = () => getComputedStyle(document.querySelector('aside'),
+                        innerWidth >= 768 ? '::before' : null).backgroundImage.includes('gradient');
+                    if (!glass() || css('#normal button').boxShadow === 'none' ||
+                        [...document.querySelectorAll('aside a,aside button,[role=dialog]:first-of-type,[data-w-component]')]
+                            .some(el => getComputedStyle(el).boxShadow !== 'none')) return false;
+                    document.querySelector('[role=dialog]').remove();
+                    document.querySelector('aside').innerHTML =
+                        '<div class=back><div class=back><nav><div class="back overflow-y-auto">' +
+                        '<div id=row style="background:rgb(20, 30, 40)"><a href="/c/demo">Chat</a></div>' +
+                        '</div></nav></div></div><footer>Profile</footer>';
+                    return glass() && [...document.querySelectorAll('.back')].every(el =>
+                        getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') &&
+                        css('#row').backgroundColor === 'rgb(20, 30, 40)';
+                })()
+                """)
+            #expect(result as? Bool == true)
+        }
+    }
+
     @Test func desktopGlassRecoversWhenPageStylesAreReplaced() async throws {
         for service in [AIService.chatGPT, .claude] {
             let config = WKWebViewConfiguration()

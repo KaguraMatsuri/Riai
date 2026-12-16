@@ -1966,7 +1966,9 @@ extension WorkspaceTests {
                                                                     forMainFrameOnly: true, in: .defaultClient))
             let web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 700), configuration: config)
             web.loadHTMLString("""
-                <html class="\(theme)"><title>Ready</title><style>button,a { box-shadow:none } .back {background:white}</style>
+                <html class="\(theme)"><title>Ready</title><style>
+                  button,a { box-shadow:none } button { transition:none !important } .back {background:white}
+                </style>
                 <aside id=ds-sidebar><nav><a href="/">New</a><a href="/settings">Settings</a></nav>
                   <button data-mobile-auth-entry-point=sidebar_bottom_unit>Login</button></aside>
                 <div role=dialog><button data-w-component=button><img alt="">Account</button>
@@ -1983,7 +1985,19 @@ extension WorkspaceTests {
                     if (!glass() || css('#normal button').boxShadow === 'none' ||
                         [...document.querySelectorAll('aside a,aside button,[role=dialog]:first-of-type,[data-w-component]')]
                             .some(el => getComputedStyle(el).boxShadow !== 'none')) return false;
-                    document.querySelector('[role=dialog]').remove();
+                    const picker = document.querySelector('[role=dialog]');
+                    const account = picker.firstElementChild;
+                    const close = account.nextElementSibling;
+                    const plain = () => getComputedStyle(account).boxShadow === 'none' &&
+                        getComputedStyle(picker).boxShadow === 'none';
+                    picker.querySelector('[data-testid="login-button"]').remove();
+                    if (!plain()) return false;
+                    close.remove();
+                    if (getComputedStyle(account).boxShadow === 'none' ||
+                        getComputedStyle(picker).boxShadow === 'none') return false;
+                    picker.append(close);
+                    if (!plain()) return false;
+                    picker.remove();
                     document.querySelector('aside').innerHTML =
                         '<div class=back><div class=back><nav><div class="back overflow-y-auto">' +
                         '<div id=row style="background:rgb(20, 30, 40)"><a href="/c/demo">Chat</a></div>' +

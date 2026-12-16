@@ -240,21 +240,22 @@ struct Workspace: View {
 struct PageContent: View, Equatable {
     // Geometry changes belong to the grid. The page observes its session directly.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.model === rhs.model && lhs.session === rhs.session &&
-        lhs.single == rhs.single && lhs.draggingDivider == rhs.draggingDivider
+        lhs.model === rhs.model && lhs.pinned === rhs.pinned && lhs.draggingDivider == rhs.draggingDivider
     }
 
     let model: WorkspaceModel
-    let session: BrowserSession
-    let single: Bool
+    // Grid cells are pinned. In single view the content follows the active
+    // session without changing the identity of its surrounding cell.
+    let pinned: BrowserSession?
     var draggingDivider = false
 
     var body: some View {
+        let session = pinned ?? model.active
         let language = session.language
         ZStack {
             Color(nsColor: .textBackgroundColor)
             if !model.clearing {
-                BrowserSurface(view: session.view, model: model, service: session.service, single: single,
+                BrowserSurface(view: session.view, model: model, service: session.service, single: pinned == nil,
                                draggingDivider: draggingDivider)
             }
             if session.view == nil {
@@ -444,14 +445,21 @@ struct BrowserSurface: NSViewRepresentable {
         // SwiftUI can keep an outgoing grid alive while the same page moves to a new host.
         guard single == (model.order.count == 1), model.visible.contains(service) else { return }
         host.draggingDivider = draggingDivider
-        guard host.active !== view else {
+        let coordinator = context.coordinator
+        guard host.active !== view || coordinator.single != single else {
             if reduceMotion { host.layer?.removeAnimation(forKey: "pageChange") }
             return
         }
+        // A zoomed cell can become the single-page host and later return to
+        // the grid. Drop parked pages and restore click tracking on re-entry.
+        coordinator.stop()
+        if coordinator.single && !single {
+            for page in host.subviews where page !== view { page.removeFromSuperview() }
+        }
+        coordinator.single = single
         host.show(view, service: service, animate: single && !reduceMotion)
-        if !single { context.coordinator.stop() }
         guard let view else { return }
-        if !single { context.coordinator.observe(view, model: model, service: service) }
+        if !single { coordinator.observe(view, model: model, service: service) }
         DispatchQueue.main.async { [weak model, weak view] in
             guard let model, model.selected == service, let view, model.active.view === view else { return }
             model.active.focus()
@@ -463,6 +471,7 @@ struct BrowserSurface: NSViewRepresentable {
     // Observe the native click without adding a transparent view over WebKit.
     @MainActor final class Coordinator {
         private var monitor: Any?
+        var single = false
         func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
                 [weak view, weak model] event in

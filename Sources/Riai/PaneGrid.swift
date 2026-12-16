@@ -82,6 +82,9 @@ struct PaneGrid: View {
     let model: WorkspaceModel
     @GestureState private var resizing: CGPoint?
     @GestureState private var moving: Move?
+    // After a zoom the full-size cell can host any service. Keep its SwiftUI
+    // identity separate from the service currently displayed inside it.
+    @ViewState private var expandedSlot: AIService?
 
     private struct Move {
         let service: AIService
@@ -91,38 +94,45 @@ struct PaneGrid: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let visible = model.visible
-        if model.order.count == 1 {
+        let single = model.order.count == 1
+        if single && expandedSlot == nil {
             // Keep one native container as the active service changes.
-            PageContent(model: model, session: model.active, single: true)
+            PageContent(model: model, pinned: nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
         } else {
-            grid(visible)
+            let slots = single ? [expandedSlot ?? model.selected] : model.visible
+            grid(slots, single: single)
+                .onChange(of: slots.count, initial: true) { _, count in
+                    if model.expanded { expandedSlot = model.selected }
+                    else if count > 1 { expandedSlot = nil }
+                }
         }
     }
 
-    private func grid(_ visible: [AIService]) -> some View {
+    private func grid(_ slots: [AIService], single: Bool) -> some View {
         GeometryReader { proxy in
-            let frames = PaneFrames(size: proxy.size, count: visible.count, stacked: model.stacked,
-                                    split: resizing ?? model.split)
+            let frames = PaneFrames(size: proxy.size, count: slots.count, stacked: !single && model.stacked,
+                                    split: single ? .zero : (resizing ?? model.split))
             let target = moving.flatMap { move in frames.pages.firstIndex { $0.contains(move.location) } }
             ZStack(alignment: .topLeading) {
-                ForEach(Array(visible.enumerated()), id: \.element) { index, service in
+                ForEach(Array(slots.enumerated()), id: \.element) { index, service in
                     let frame = frames.pages[index]
                     let pane = model.session(service)
-                    let selected = model.selected == service
-                    let multi = visible.count > 1
+                    let selected = single || model.selected == service
+                    let multi = slots.count > 1
                     let dragging = moving?.service == service
                     VStack(spacing: 0) {
-                        PaneHeader(model: model, session: pane, selected: selected,
-                                   gesture: titleGesture(service, visible: visible, frames: frames))
-                            .frame(height: multi ? 36 : 0, alignment: .top)
-                            .clipped()
-                            .opacity(multi ? 1 : 0)
-                            .allowsHitTesting(multi)
-                            .accessibilityHidden(!multi)
-                        PageContent(model: model, session: pane, single: false, draggingDivider: resizing != nil)
+                        if !single {
+                            PaneHeader(model: model, session: pane, selected: selected,
+                                       gesture: titleGesture(service, visible: slots, frames: frames))
+                                .frame(height: multi ? 36 : 0, alignment: .top)
+                                .clipped()
+                                .opacity(multi ? 1 : 0)
+                                .allowsHitTesting(multi)
+                                .accessibilityHidden(!multi)
+                        }
+                        PageContent(model: model, pinned: single ? nil : pane, draggingDivider: resizing != nil)
                             .equatable()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -146,6 +156,15 @@ struct PaneGrid: View {
                     .offset(dragging ? moving?.offset ?? .zero : .zero)
                     .zIndex(dragging ? 2 : selected ? 1 : 0)
                     .transition(.opacity)
+                    .onDisappear {
+                        // Departing panes leave the window when the zoom settles.
+                        // Only one of them needs to prepare the inactive pages.
+                        guard model.expanded, service == model.order.first(where: { $0 != model.selected }) else { return }
+                        let selected = model.selected
+                        Task { @MainActor [weak model = model] in
+                            await model?.prepareExpandedPages(for: selected)
+                        }
+                    }
                 }
                 if let column = frames.column { divider(column, column: true, size: proxy.size) }
                 if let row = frames.row { divider(row, column: false, size: proxy.size) }
@@ -153,9 +172,9 @@ struct PaneGrid: View {
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .coordinateSpace(name: "panes")
             .clipped()
-            .animation(reduceMotion ? nil : .smooth(duration: 0.27), value: model.expanded)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.order)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.stacked)
+            .animation(reduceMotion || single ? nil : .smooth(duration: 0.27), value: !single && model.expanded)
+            .animation(reduceMotion || single ? nil : .easeOut(duration: 0.18), value: single ? [] : model.order)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: !single && model.stacked)
         }
         .background(.bar)
     }

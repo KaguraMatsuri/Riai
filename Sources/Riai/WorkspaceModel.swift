@@ -102,6 +102,22 @@ final class WorkspaceModel {
         }
     }
 
+    // Only resize existing, detached pages once expansion has settled. WebKit
+    // requires main-actor access, so leave a turn between viewport changes.
+    func prepareExpandedPages(for service: AIService) async {
+        guard let front = session(service).view else { return }
+        let size = front.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        for other in AIService.allCases where other != service {
+            guard expanded, !clearing, selected == service, active.view === front,
+                  front.window != nil, !front.inLiveResize, front.bounds.size == size else { return }
+            guard let page = session(other).view, page.window == nil, !page.isLoading,
+                  page.url != nil, page.frame.size != size else { continue }
+            page.setFrameSize(size)
+            await Task.yield()
+        }
+    }
+
     // Persist a complete, valid layout once per command, never per mouse move.
     private func edit(_ update: (inout Layout) -> Void) {
         guard !clearing else { return }

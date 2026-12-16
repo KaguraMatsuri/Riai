@@ -1249,6 +1249,85 @@ extension WorkspaceTests {
         #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
     }
 
+    @Test func expandedPaneReusesHostAndPreparesDetachedPages() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 1180, height: 740),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer {
+            window.close()
+            for site in AIService.allCases { model.session(site).shutDown() }
+        }
+        let host = NSHostingView(rootView: PaneGrid(model: model))
+        for site in [AIService.grok, .chatGPT, .claude] {
+            let pane = model.session(site)
+            pane.start(at: nil)
+            let web = try #require(pane.view)
+            web.loadHTMLString("<title>Ready</title><textarea>Draft</textarea>", baseURL: site.home)
+            try await wait { !web.isLoading && web.title == "Ready" }
+        }
+        model.add(.chatGPT)
+        window.contentView = host
+        window.orderFront(nil)
+        let left = try #require(model.session(.grok).view)
+        let right = try #require(model.session(.chatGPT).view)
+        func waitForSplit() async throws {
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return [left, right].allSatisfy {
+                    $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.frame.width == 586
+                }
+            }
+        }
+        try await waitForSplit()
+        model.toggleExpand(.chatGPT)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return right.frame.width == 1180 && left.window == nil
+        }
+        let container = try #require(right.superview)
+        let parked = try #require(model.session(.claude).view)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return left.frame.size == right.frame.size && parked.frame.size == right.frame.size
+        }
+        #expect(left.window == nil && parked.window == nil)
+        #expect(model.session(.gemini).view == nil)
+        model.select(.grok)
+        try await wait { host.layoutSubtreeIfNeeded(); return left.window === window && !left.isHiddenOrHasHiddenAncestor }
+        #expect(left.superview === container)
+        #expect(right.superview === container && right.isHidden)
+        #expect(model.order == [.grok] && !model.expanded)
+        #expect(try await left.evaluateJavaScript("document.querySelector('textarea').value") as? String == "Draft")
+        model.select(.claude)
+        try await wait { host.layoutSubtreeIfNeeded(); return parked.window === window && !parked.isHiddenOrHasHiddenAncestor }
+        model.select(.grok)
+        try await wait { host.layoutSubtreeIfNeeded(); return left.superview === container && !left.isHiddenOrHasHiddenAncestor }
+        model.add(.chatGPT)
+        try await waitForSplit()
+        #expect(parked.window == nil)
+        model.toggleExpand(.grok)
+        try await wait { host.layoutSubtreeIfNeeded(); return left.frame.width > host.bounds.width / 2 }
+        model.toggleExpand(.grok)
+        try await waitForSplit()
+        try await Task.sleep(for: .milliseconds(350))
+        host.layoutSubtreeIfNeeded()
+        #expect(left.frame.width == 586 && right.frame.width == 586)
+        model.toggleExpand(.grok)
+        try await wait { host.layoutSubtreeIfNeeded(); return left.frame.width > 600 }
+        model.select(.chatGPT)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return right.window === window && right.frame.width == 1180 && !right.isHiddenOrHasHiddenAncestor
+        }
+        #expect(left.window == nil || left.isHiddenOrHasHiddenAncestor)
+    }
+
     @Test func warmSinglePageSwitches() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString

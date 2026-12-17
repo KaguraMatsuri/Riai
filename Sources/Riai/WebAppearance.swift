@@ -592,12 +592,12 @@ enum WebAppearance {
 
     // The account picker can open on the chat URL without a navigation.
     // Match auth controls and composite avatar rows without reading account text.
-    // Isolate the positional check so replacing a reply action doesn't restyle
-    // the history. The + dependency also tells WebKit to refresh the dialog
-    // when the avatar's sibling disappears. :where() adds no specificity.
+    // Track the sibling count on the button itself. This refreshes the dialog
+    // when its close button disappears without the broad invalidation of
+    // "button + *" when a reply action changes attributes. :where adds no weight.
     private static let chatAccountDialog = #"""
     :is(dialog,[role="dialog"],[aria-modal="true"]):is(
-        :where(:has(button[data-w-component="button"] + *)):has(
+        :where(:has(button[data-w-component="button"]:nth-last-child(n+2))):has(
             button[data-w-component="button"]:first-child:nth-last-child(n+2) img
         ),
         :has(
@@ -618,14 +618,16 @@ enum WebAppearance {
         switch service {
         case .grok: return ""
         case .chatGPT:
-            exclusions = #"""
-            :not(\#(chatAccountDialog) *,
-                 :is(#ds-sidebar,#stage-slideover-sidebar,[data-slot="sidebar"],[data-testid="sidebar"]):has(
-                     [data-mobile-auth-entry-point="sidebar_bottom_unit"],[data-testid="login-button"]) *)
+            let guestSidebar = #"""
+            :is(#ds-sidebar,#stage-slideover-sidebar,[data-slot="sidebar"],[data-testid="sidebar"]):has(
+                [data-mobile-auth-entry-point="sidebar_bottom_unit"],[data-testid="login-button"])
             """#
+            exclusions = #":not(\#(chatAccountDialog) *, :is(\#(guestSidebar)) *)"#
             // Desktop shortcuts can be siblings of the history, not its children.
             // The top and bottom scrims in both layouts cover the sidebar tint.
             underlay = #"""
+            /* Refresh existing shortcuts on sign-in, as for slider menus. */
+            \#(guestSidebar) { --riai-guest-sidebar: 1; }
             /* History mounts inside new wrappers after sign-in. Leave row
                backgrounds and sticky action controls owned by the site. */
             :root :is(#ds-sidebar,#stage-slideover-sidebar,[data-testid="history-sidebar"],[data-slot="sidebar"])
@@ -805,15 +807,24 @@ enum WebAppearance {
     [role="slider"], input[type="range"], [data-slot*="slider"]
     """#
 
+    private static let sliderMenu = #"""
+    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel,
+        [data-slot="popover-content"], [data-slot="dropdown-menu-content"]):has(\#(slider))
+    """#
+
+    // Keep :has inside :is when excluding descendants. A bare :has(...) *
+    // inside :not makes WebKit restyle the history on unrelated mutations.
+    // The inherited markers invalidate existing siblings when the container
+    // really changes, even when the highlighted item itself hasn't changed.
     private static let sliderParts = #"""
     \#(slider),
     [role="slider"] *, [data-slot*="slider"] *,
     :has(\#(slider)),
-    :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel,
-        [data-slot="popover-content"], [data-slot="dropdown-menu-content"]):has(\#(slider)) *
+    :is(\#(sliderMenu)) *
     """#
 
     private static let menuItems = #"""
+    \#(sliderMenu) { --riai-slider-menu: 1; }
     :is([role="menu"], [data-radix-menu-content], .mat-mdc-menu-panel) [role^="menuitem"]:not(\#(sliderParts)) {
         border-radius: 10px !important;
     }

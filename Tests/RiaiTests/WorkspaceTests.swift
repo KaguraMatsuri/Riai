@@ -1677,9 +1677,20 @@ extension WorkspaceTests {
                     const bg = el => getComputedStyle(el).backgroundColor;
                     if (bg(model) !== 'rgb(238, 238, 238)' || getComputedStyle(panel).boxShadow === 'none' ||
                         bg(ordinary) === 'rgba(0, 0, 0, 0)') return false;
-                    panel.querySelector('[role=slider]').remove();
-                    model.getAnimations().forEach(animation => animation.finish());
-                    return bg(model) === bg(ordinary);
+                    const track = panel.lastElementChild;
+                    const matches = color => {
+                        model.getAnimations().forEach(animation => animation.finish());
+                        return bg(model) === color;
+                    };
+                    track.replaceChildren();
+                    if (!matches(bg(ordinary))) return false;
+                    for (const markup of ['<input type=range>', '<span data-slot=slider-track></span>']) {
+                        track.innerHTML = markup;
+                        if (!matches('rgb(238, 238, 238)')) return false;
+                        track.replaceChildren();
+                        if (!matches(bg(ordinary))) return false;
+                    }
+                    return true;
                 })()
                 """)
             #expect(result as? Bool == true)
@@ -1979,32 +1990,38 @@ extension WorkspaceTests {
                 const row = document.getElementById('actions');
                 const dialog = document.querySelector('[role=dialog]');
                 if (getComputedStyle(dialog).boxShadow === 'none') return [];
-                // Replace the first action while another button remains. Only the
-                // component marker differs between the two batches on the same page.
-                function batch(marker) {
+                // None of these markers in a reply should invalidate the whole
+                // history. Compare to an unmarked button on the same page.
+                function batch(marker, reuse = false) {
                     const html = '<button ' + marker + '>Copy</button><button>Share</button>';
                     row.innerHTML = html;
                     void row.offsetHeight;
                     const start = performance.now();
                     for (let i = 0; i < 3; i++) {
-                        row.innerHTML = html;
+                        if (!reuse) row.innerHTML = html;
+                        else if (i % 2) row.firstChild.setAttribute('data-w-component', 'button');
+                        else row.firstChild.removeAttribute('data-w-component');
                         void row.offsetHeight;
                     }
                     return performance.now() - start;
                 }
-                const ordinary = [], marked = [];
+                const markers = ['', 'data-w-component="button"', 'role="slider"', 'data-testid="login-button"'];
+                const batches = markers.map(() => []);
+                const reused = [];
                 for (let i = 0; i < 5; i++) {
-                    ordinary.push(batch(''));
-                    marked.push(batch('data-w-component="button"'));
+                    markers.forEach((marker, j) => batches[j].push(batch(marker)));
+                    reused.push(batch('data-w-component="button"', true));
                 }
                 if (row.children.length !== 2 || getComputedStyle(dialog).boxShadow === 'none') return [];
-                return [ordinary, marked].map(times => times.sort((a, b) => a - b)[2]);
+                return [...batches, reused].map(times => times.sort((a, b) => a - b)[2]);
             })()
             """)
         let medians = try #require(samples as? [Double])
-        try #require(medians.count == 2)
+        try #require(medians.count == 5)
         // Allow timer rounding and scheduling noise, but catch repeated full-history restyles.
-        #expect(medians[1] < max(15, medians[0] * 10))
+        for median in medians.dropFirst() {
+            #expect(median < max(15, medians[0] * 10))
+        }
     }
 
     @Test func chatGPTAccountAndHistoryKeepSeparateMaterials() async throws {
@@ -2052,7 +2069,22 @@ extension WorkspaceTests {
                         getComputedStyle(picker).boxShadow === 'none') return false;
                     picker.append(close);
                     if (!plain()) return false;
+                    account.removeAttribute('data-w-component');
+                    if (getComputedStyle(picker).boxShadow === 'none') return false;
+                    account.setAttribute('data-w-component', 'button');
+                    if (!plain()) return false;
                     picker.remove();
+                    const login = document.querySelector('aside button');
+                    const styled = () => {
+                        document.querySelector('aside a').getAnimations().forEach(a => a.finish());
+                        return css('aside a').boxShadow !== 'none';
+                    };
+                    login.removeAttribute('data-mobile-auth-entry-point');
+                    if (!styled()) return false;
+                    login.dataset.testid = 'login-button';
+                    if (styled()) return false;
+                    login.remove();
+                    if (!styled()) return false;
                     document.querySelector('aside').innerHTML =
                         '<div class=back><div class=back><nav><div class="back overflow-y-auto">' +
                         '<div id=row style="background:rgb(20, 30, 40)"><a href="/c/demo">Chat</a></div>' +

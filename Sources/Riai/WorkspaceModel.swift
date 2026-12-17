@@ -27,6 +27,7 @@ final class WorkspaceModel {
     }()
     private let defaults: UserDefaults
     private let sessions: [AIService: BrowserSession]
+    private let suspensionDelay: Duration
     private var layout: Layout
     var order: [AIService] { layout.order }
     var selected: AIService { layout.selected }
@@ -55,8 +56,9 @@ final class WorkspaceModel {
     var downloading: Bool { sessions.values.contains { $0.files.active > 0 } }
 
     // Sessions stay lightweight until the main window starts loading pages.
-    init(defaults: UserDefaults = .standard, temporary: Bool = false) {
+    init(defaults: UserDefaults = .standard, temporary: Bool = false, suspensionDelay: Duration = .seconds(30)) {
         self.defaults = defaults
+        self.suspensionDelay = suspensionDelay
         Self.layoutWrites.sync {}
         if let data = defaults.data(forKey: Self.layoutKey),
            let saved = try? PropertyListDecoder().decode(Layout.self, from: data), saved.valid {
@@ -74,31 +76,28 @@ final class WorkspaceModel {
 
     func session(_ service: AIService) -> BrowserSession { sessions[service]! }
 
-    // The main window owns this task. PageContent can start a selected pane
-    // immediately, even while the background queue is sleeping.
-    func startPages(load: (BrowserSession) -> Void = { $0.start() }) async {
+    // Start only the restored viewport. PageContent handles later first visits.
+    func startPages(load: (BrowserSession) -> Void = { $0.start() }) {
         guard !Task.isCancelled, !clearing else { return }
         let first = active
         if first.view == nil { load(first) }
-        for service in visible where session(service).view == nil {
+        for service in visible where service != first.service && session(service).view == nil {
             load(session(service))
         }
-        guard let initialView = first.view else { return }
+    }
 
-        for service in AIService.allCases where session(service).view == nil {
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            // Clearing data can finish before the sleep ends. Never resume
-            // a previous profile's queue after the original view is replaced.
-            guard !Task.isCancelled, !clearing, first.view === initialView else { return }
-            let pane = session(service)
-            guard pane.view == nil, !visible.contains(service) else { continue }
-            load(pane)
-            // Use a real viewport for responsive sites. The existing host
-            // fits and unhides this same view when the user selects it.
-            pane.view?.isHidden = true
-            if let size = active.view?.bounds.size, size.width > 0, size.height > 0 {
-                pane.view?.setFrameSize(size)
-            }
+    // Focus and geometry changes inside a split must never restart a hidden
+    // page's deadline or put a visible, unselected pane to sleep.
+    private func applyLayout(_ next: Layout) {
+        let previous = visible
+        layout = next
+        let current = visible
+        for service in current where !previous.contains(service) {
+            session(service).cancelSuspension()
+            session(service).resumeDiscardedPage()
+        }
+        for service in previous where !current.contains(service) {
+            session(service).scheduleSuspension(after: suspensionDelay)
         }
     }
 
@@ -111,7 +110,7 @@ final class WorkspaceModel {
         for other in AIService.allCases where other != service {
             guard expanded, !clearing, selected == service, active.view === front,
                   front.window != nil, !front.inLiveResize, front.bounds.size == size else { return }
-            guard let page = session(other).view, page.window == nil, !page.isLoading,
+            guard let page = session(other).view, page.window == nil, !page.isHidden, !page.isLoading,
                   page.url != nil, page.frame.size != size else { continue }
             page.setFrameSize(size)
             await Task.yield()
@@ -124,11 +123,7 @@ final class WorkspaceModel {
         var next = layout
         update(&next)
         guard next != layout, next.valid else { return }
-        let previous = visible
-        layout = next
-        for service in visible where !previous.contains(service) {
-            session(service).resumeDiscardedPage()
-        }
+        applyLayout(next)
         // UserDefaults supports concurrent access. Only send the immutable
         // snapshot and the store, never the observable workspace or web views.
         nonisolated(unsafe) let store = defaults
@@ -207,7 +202,7 @@ final class WorkspaceModel {
 
     func resetWorkspace() {
         guard !clearing else { return }
-        layout = Layout()
+        applyLayout(Layout())
         Self.layoutWrites.sync {}
         defaults.removeObject(forKey: Self.layoutKey)
         for pane in sessions.values { pane.pageZoom = 1 }

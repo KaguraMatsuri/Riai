@@ -19,7 +19,7 @@ struct RiaiApp: App {
         let language = session.language
         Window("Riai", id: "main") {
             Workspace(model: model)
-                .task { await model.startPages() }
+                .task { model.startPages() }
                 .task(id: automaticUpdates) {
                     guard automaticUpdates else { return }
                     do {
@@ -356,8 +356,8 @@ struct BrowserSurface: NSViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Only one SwiftUI surface and one layout pass on a direct switch. WebKit
-    // retains its backing layers and history. Inactive pages stay hidden and
-    // only adopt a new window size when they become active.
+    // retains its backing layers and history. Briefly parked pages stay
+    // attached until the session's suspension deadline.
     final class Host: NSView {
         var active: WKWebView?
         var service: AIService?

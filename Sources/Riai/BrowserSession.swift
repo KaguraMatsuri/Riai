@@ -119,6 +119,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var updateQueued = false
     @ObservationIgnored private var pendingTitle: Task<Void, Never>?
+    @ObservationIgnored private var pendingSuspension: Task<Void, Never>?
     @ObservationIgnored private var lastPageTitle: String?
     @ObservationIgnored private var appliedAccent = "#007aff"
     @ObservationIgnored private var reduceTransparency = false
@@ -164,7 +165,9 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        configuration.preferences.inactiveSchedulingPolicy = .throttle
+        // Set this before WebKit creates the page's process. Changing the
+        // preference on a running, already hidden page can leave it throttled.
+        configuration.preferences.inactiveSchedulingPolicy = .suspend
         appliedAccent = websiteAccent(in: NSApplication.shared.effectiveAppearance)
         reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         configurePageScripts(configuration.userContentController)
@@ -237,7 +240,58 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             in: nil, in: .defaultClient, completionHandler: nil)
     }
 
+    func scheduleSuspension(after delay: Duration) {
+        guard let view, pendingSuspension == nil else { return }
+        let deadline = ContinuousClock.now + delay
+        pendingSuspension = Task { [weak self, weak view] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, let view, self.view === view else { return }
+            self.endGracePeriod()
+            // SwiftUI may already have detached the pane during a layout change.
+            guard view.window == nil || view.isHiddenOrHasHiddenAncestor else { return }
+            view.isHidden = true
+            view.removeFromSuperview()
+        }
+        keepActiveDuringGracePeriod(view)
+    }
+
+    // A split pane can leave the window immediately. One outstanding WebKit
+    // operation keeps the page running until the native deadline, without
+    // polling the DOM. A new document inherits only the remaining time.
+    private func keepActiveDuringGracePeriod(_ page: WKWebView) {
+        guard pendingSuspension != nil, canUsePage else { return }
+        page.callAsyncJavaScript("""
+            globalThis.riaiEndGracePeriod?.();
+            await new Promise(resolve => {
+                const finish = () => {
+                    removeEventListener('pagehide', finish);
+                    delete globalThis.riaiEndGracePeriod;
+                    resolve();
+                };
+                globalThis.riaiEndGracePeriod = finish;
+                addEventListener('pagehide', finish, {once:true});
+            });
+            """, arguments: [:], in: nil, in: .defaultClient, completionHandler: { _ in })
+    }
+
+    func cancelSuspension() {
+        guard let pendingSuspension else { return }
+        pendingSuspension.cancel()
+        endGracePeriod()
+    }
+
+    private func endGracePeriod() {
+        self.pendingSuspension = nil
+        // A same-document route change or clearing the profile can make
+        // canUsePage false while the original isolated script still exists.
+        if let view, view.url?.host() == service.host {
+            view.callAsyncJavaScript("globalThis.riaiEndGracePeriod?.()", arguments: [:],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+        }
+    }
+
     func shutDown() {
+        cancelSuspension()
         updateQueued = false
         pendingTitle?.cancel()
         pendingTitle = nil
@@ -410,6 +464,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         guard webView === view else { return }
         committed = true
         readState()
+        keepActiveDuringGracePeriod(webView)
         refreshWebsiteAccent(force: true)
     }
 

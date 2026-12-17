@@ -592,14 +592,20 @@ enum WebAppearance {
 
     // The account picker can open on the chat URL without a navigation.
     // Match auth controls and composite avatar rows without reading account text.
-    // Require a following sibling via :nth-last-child(n+2). Negating :only-child
-    // inside this :has() made streamed updates expensive in long WebKit chats.
+    // Isolate the positional check so replacing a reply action doesn't restyle
+    // the history. The + dependency also tells WebKit to refresh the dialog
+    // when the avatar's sibling disappears. :where() adds no specificity.
     private static let chatAccountDialog = #"""
-    :is(dialog,[role="dialog"],[aria-modal="true"]):has(
-        [data-testid*="login" i], [data-testid*="sign-up" i], [data-testid*="signup" i],
-        [data-testid*="account-picker" i], [data-testid*="account-chooser" i],
-        a[href^="/auth/"], form[action*="/auth/"], input[autocomplete="username"],
-        button[data-w-component="button"]:first-child:nth-last-child(n+2) img, button[data-w-component="button"] [data-testid*="avatar"]
+    :is(dialog,[role="dialog"],[aria-modal="true"]):is(
+        :where(:has(button[data-w-component="button"] + *)):has(
+            button[data-w-component="button"]:first-child:nth-last-child(n+2) img
+        ),
+        :has(
+            [data-testid*="login" i], [data-testid*="sign-up" i], [data-testid*="signup" i],
+            [data-testid*="account-picker" i], [data-testid*="account-chooser" i],
+            a[href^="/auth/"], form[action*="/auth/"], input[autocomplete="username"],
+            button[data-w-component="button"] [data-testid*="avatar"]
+        )
     )
     """#
 

@@ -1956,6 +1956,57 @@ extension WorkspaceTests {
         try await wait { web.title == "Home" }
     }
 
+    @Test func chatGPTStreamingActionsStayLocalToTheReply() async throws {
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let script = WebAppearance.install(for: .chatGPT, enabled: true, accent: "#ff3388")
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                forMainFrameOnly: true, in: .defaultClient))
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1080, height: 700), configuration: config)
+        web.loadHTMLString("""
+            <main><div id="history"></div><article><div id="actions"></div></article></main>
+            <div role="dialog"><button data-w-component="button">Cancel</button></div>
+            <script>
+              const block = '<pre><code>' + '<span>x</span>'.repeat(32) + '</code></pre>';
+              document.getElementById('history').innerHTML = ('<article>' + block + '</article>').repeat(200);
+              document.title = 'Ready';
+            </script>
+            """, baseURL: AIService.chatGPT.home)
+        try await wait { !web.isLoading && web.title == "Ready" }
+        let samples = try await web.evaluateJavaScript("""
+            (() => {
+                const row = document.getElementById('actions');
+                const dialog = document.querySelector('[role=dialog]');
+                if (getComputedStyle(dialog).boxShadow === 'none') return [];
+                // Replace the first action while another button remains. Only the
+                // component marker differs between the two batches on the same page.
+                function batch(marker) {
+                    const html = '<button ' + marker + '>Copy</button><button>Share</button>';
+                    row.innerHTML = html;
+                    void row.offsetHeight;
+                    const start = performance.now();
+                    for (let i = 0; i < 3; i++) {
+                        row.innerHTML = html;
+                        void row.offsetHeight;
+                    }
+                    return performance.now() - start;
+                }
+                const ordinary = [], marked = [];
+                for (let i = 0; i < 5; i++) {
+                    ordinary.push(batch(''));
+                    marked.push(batch('data-w-component="button"'));
+                }
+                if (row.children.length !== 2 || getComputedStyle(dialog).boxShadow === 'none') return [];
+                return [ordinary, marked].map(times => times.sort((a, b) => a - b)[2]);
+            })()
+            """)
+        let medians = try #require(samples as? [Double])
+        try #require(medians.count == 2)
+        // Allow timer rounding and scheduling noise, but catch repeated full-history restyles.
+        #expect(medians[1] < max(15, medians[0] * 10))
+    }
+
     @Test func chatGPTAccountAndHistoryKeepSeparateMaterials() async throws {
         _ = NSApplication.shared
         for (width, theme) in [(570, "light"), (570, "dark"), (1080, "light"), (1080, "dark")] {
@@ -1990,6 +2041,10 @@ extension WorkspaceTests {
                     const close = account.nextElementSibling;
                     const plain = () => getComputedStyle(account).boxShadow === 'none' &&
                         getComputedStyle(picker).boxShadow === 'none';
+                    const avatar = account.querySelector('img');
+                    avatar.remove();
+                    if (!plain()) return false;
+                    account.prepend(avatar);
                     picker.querySelector('[data-testid="login-button"]').remove();
                     if (!plain()) return false;
                     close.remove();

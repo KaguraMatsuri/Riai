@@ -384,7 +384,7 @@ struct BrowserSurface: NSViewRepresentable {
         // AppKit coalesces changes within a layout pass. Use its display cadence
         // so the web view never has to wait for an independent resize timer.
         override func resizeSubviews(withOldSize oldSize: NSSize) {
-            if inLiveResize || draggingDivider {
+            if inLiveResize || draggingDivider || (window != nil && !single) {
                 if !needsLayout { needsLayout = true }
             } else {
                 fitPage()

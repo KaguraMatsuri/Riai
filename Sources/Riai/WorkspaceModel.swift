@@ -244,9 +244,11 @@ final class WorkspaceModel {
 
     func open(_ link: SidebarLink) {
         guard !clearing, let service = AIService.matching(link.url) else { return }
+        // Resolve the explicit destination before selection can restore a discarded tab.
+        let pane = session(service)
+        if pane.view == nil { pane.start(at: link.url) }
+        else { pane.navigate(link.url) }
         if visible.contains(service) { activate(service) } else { select(service) }
-        if active.view == nil { active.start(at: link.url) }
-        else { active.navigate(link.url) }
     }
 
     func refreshLanguage() {

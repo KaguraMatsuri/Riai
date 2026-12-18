@@ -147,3 +147,47 @@ extension Benchmarks {
         print("SPLIT idleHostCPU%=\(cpu) restored=\(restored.count) hostMiB=\(try footprintMiB())")
     }
 }
+
+extension Benchmarks {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_BENCH"] == "render"))
+    func mixedReplyRendering() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for site in AIService.allCases {
+            let session = BrowserSession(service: site, dataStore: .nonPersistent(), defaults: defaults)
+            defer { session.shutDown() }
+            session.start(at: nil)
+            let web = try #require(session.view)
+            web.frame = CGRect(x: 0, y: 0, width: 1180, height: 760)
+            web.loadHTMLString("<title>Ready</title><main></main><textarea>draft</textarea>", baseURL: site.home)
+            try await wait { session.canToggleSidebar && !web.isLoading }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                    const root = document.querySelector('main');
+                    const block = '<article><div class="markdown"><pre><code>' +
+                        '<span>let a = 1; </span>'.repeat(32) + '</code></pre><table>' +
+                        '<tr><td>1</td><td>2</td></tr>'.repeat(4) + '</table><math><mi>x</mi></math>' +
+                        '<svg>' + '<rect width="10" height="10"/>'.repeat(18) + '</svg></div></article>';
+                    const samples = [];
+                    root.innerHTML = block.repeat(100);
+                    const height = root.offsetHeight;
+                    for (let i = 0; i < 7; i++) {
+                        const start = performance.now();
+                        for (let j = 0; j < 16; j++) {
+                            root.lastElementChild.outerHTML = block;
+                            if (root.offsetHeight !== height) return null;
+                        }
+                        samples.push(performance.now() - start);
+                    }
+                    if (document.querySelector('textarea').value !== 'draft' ||
+                        root.querySelectorAll('svg').length !== 100) return null;
+                    return samples.sort((a,b) => a-b)[3];
+                })()
+                """)
+            let duration = try #require(result as? Double)
+            print("BENCH \(site.rawValue) render16ms=\(duration)")
+        }
+    }
+}

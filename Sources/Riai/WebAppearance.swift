@@ -309,7 +309,13 @@ enum WebAppearance {
     signal.addEventListener('abort', () => observer.disconnect(), {once:true});
     """#
 
+    // Keep site controls embedded in replies outside both the CSS and click paths.
+    private static let replyContent = #"article,.markdown,[data-message-author-role],[data-testid^="conversation-turn-"],model-response,message-content,user-query,main [role="application"]"#
+
     private static func controlStyle(for service: AIService) -> String {
+        // Only ChatGPT needs glyph and adjacent-button lookups. An extra
+        // attribute scan costs more than the direct selectors on other sites.
+        let candidate = service == .chatGPT ? #":where(button,[role="button"],[aria-controls],[data-testid])"# : ""
         let wrapper = service == .grok
             ? #", [data-leading-chrome] > span:has(> \#(sidebarToggle):only-child:not([data-riai-measure]))"# : ""
         let promotion = service == .gemini ? #"""
@@ -324,7 +330,7 @@ enum WebAppearance {
         \#(promotion)
         \#(service == .chatGPT ? chatTitleStyle : "")
         \#(service == .chatGPT ? compactDrawerStyle : "")
-        :root :is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"],[data-riai-measure])\#(wrapper) {
+        :root \#(candidate):is(\#(controlSelector(for: service)), \#(namedControls(for: service))):not([role="presentation"],[data-riai-measure],:where(:is(\#(replyContent)) *))\#(wrapper) {
             display: none !important;
         }
         """#
@@ -518,7 +524,14 @@ enum WebAppearance {
     private static func sidebarStyle(for service: AIService) -> String {
         if service == .grok { return grokSidebar }
         let selector = sidebarSelector(for: service)
-        let shell = ":is(\(selector)):not(:is(\(selector)) :is(\(selector)))"
+        // Skip ordinary response nodes before matching structural :has() fallbacks.
+        let candidate = switch service {
+        case .chatGPT: ":where([id],aside,[role],[data-testid],[data-slot])"
+        case .claude: ":where(aside,nav,[role],[data-testid])"
+        default: ""
+        }
+        let rail = "\(candidate):is(\(selector))"
+        let shell = "\(rail):not(\(rail) \(rail))"
         // Match the outer rail once per viewport. ChatGPT needs its accent
         // scoped to the rail and a separate desktop backing behind the rows.
         let border = """
@@ -577,7 +590,7 @@ enum WebAppearance {
         \#(material)
         :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
         :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
-        :is(\#(selector)) :is(nav, .mat-drawer-inner-container, [role="navigation"], side-navigation-content) {
+        \#(rail) :is(nav, .mat-drawer-inner-container, [role="navigation"], side-navigation-content) {
             background-color: transparent !important;
             scrollbar-width: thin;
         }
@@ -844,7 +857,9 @@ enum WebAppearance {
     private static let sidebarClick = #"""
     // Exempt just the candidates from our display rule during this JS task.
     // Disabling the entire sheet invalidates styles throughout long conversations.
+    const inReply = el => el.closest('\#(replyContent)');
     const measureControls = (candidates, read) => {
+        candidates = candidates.filter(el => !inReply(el));
         for (const el of candidates) el.setAttribute('data-riai-measure','');
         try { return read(candidates); }
         finally { for (const el of candidates) el.removeAttribute('data-riai-measure'); }
@@ -895,7 +910,7 @@ enum WebAppearance {
         // and viewport instead of invalidating on unrelated ancestor styles.
         if (button?.isConnected && target?.isConnected && page === location.href &&
             width === innerWidth && height === innerHeight &&
-            reusable(button) && !button.matches(':disabled,[aria-disabled=true],[aria-hidden=true]') &&
+            !inReply(button) && reusable(button) && !button.matches(':disabled,[aria-disabled=true],[aria-hidden=true]') &&
             !document.querySelector('dialog[open],[aria-modal=true],[data-testid="close-sidebar-button"],' +
                 '[data-testid="sidebar-mobile-close-button"],[data-testid="sidebar-close-button"],' +
                 '[data-testid="close-sidebar"],[data-test-id="side-nav-close-button"]') &&
@@ -1031,7 +1046,7 @@ enum WebAppearance {
         const inDrawer = button => button.closest(panel) || button.closest('aside,[role=dialog],dialog');
         let disabled = false;
         const available = button => {
-            if (!visible(button)) return false;
+            if (!button || inReply(button) || !visible(button)) return false;
             if (!button.matches(':disabled,[aria-disabled=true]')) return true;
             disabled = true;
             return false;
@@ -1236,7 +1251,7 @@ enum WebAppearance {
     if (innerWidth < 768 && !document.querySelector('[aria-modal=true],dialog[open]')) {
         const opener = document.querySelector('header button[aria-controls~="ds-sidebar"]:disabled');
         const drawer = document.querySelector('aside#ds-sidebar');
-        if (opener && drawer && measureControls([opener], () => opener.getBoundingClientRect().width > 0) &&
+        if (opener && drawer && !inReply(opener) && measureControls([opener], () => opener.getBoundingClientRect().width > 0) &&
             !drawer.closest('[hidden],[aria-hidden=true]') && !drawer.parentElement.closest('[inert]') &&
             drawer.querySelector('a[href]:not([aria-disabled=true])') &&
             getComputedStyle(drawer).position === 'fixed' && drawer.getBoundingClientRect().right <= 1 &&
@@ -1285,7 +1300,7 @@ enum WebAppearance {
     const findControl = () => {
         \#(shellControl)
         const primary = chrome?.querySelector('\#(sidebarToggle)');
-        if (primary && enabled(primary) && measureControls([primary], () => available(primary))) return primary;
+        if (primary && !inReply(primary) && enabled(primary) && measureControls([primary], () => available(primary))) return primary;
         const candidates = [...shell.querySelectorAll('\#(controlSelector(for: .grok))')].filter(enabled);
         return measureControls(candidates, list => list.find(available));
     };

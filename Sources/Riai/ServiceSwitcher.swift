@@ -195,6 +195,8 @@ struct ServiceSwitcher: NSViewRepresentable {
             }
         }
 
+        private var previewTransform: CATransform3D?
+
         fileprivate func track(_ event: NSEvent, release: Bool) {
             guard let press else { return }
             let point = convert(event.locationInWindow, from: nil)
@@ -227,10 +229,14 @@ struct ServiceSwitcher: NSViewRepresentable {
             let x = target.minX + layer.anchorPoint.x * target.width
             // AppKit restores the model transform on layout. Hold the preview
             // on the presentation layer, with no running animation clock.
+            let transform = CATransform3DScale(CATransform3DMakeTranslation(x - layer.position.x, 0, 0),
+                                               target.width / layer.bounds.width, 1, 1)
+            if let previewTransform, CATransform3DEqualToTransform(previewTransform, transform),
+               layer.animation(forKey: "dragPreview") != nil { return }
+            previewTransform = transform
             let drag = CABasicAnimation(keyPath: "transform")
             drag.speed = 0
-            drag.fromValue = CATransform3DScale(CATransform3DMakeTranslation(x - layer.position.x, 0, 0),
-                                               target.width / layer.bounds.width, 1, 1)
+            drag.fromValue = transform
             stopMovement()
             layer.add(drag, forKey: "dragPreview")
         }
@@ -238,6 +244,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         private func endTracking() -> Bool {
             guard press != nil else { return false }
             press = nil
+            previewTransform = nil
             if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
             escapeMonitor = nil
             indicator.alphaValue = 1

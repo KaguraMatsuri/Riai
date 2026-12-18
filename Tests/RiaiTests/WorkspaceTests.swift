@@ -2422,3 +2422,84 @@ extension WorkspaceTests {
         }
     }
 }
+
+extension WorkspaceTests {
+    @Test func hiddenGenerationGetsBoundedGrace() async throws {
+        let pane = BrowserSession(service: .chatGPT, dataStore: .nonPersistent())
+        pane.start(at: nil)
+        defer { pane.shutDown() }
+        let web = try #require(pane.view)
+        let host = NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        web.frame = host.bounds
+        host.addSubview(web)
+        web.loadHTMLString("<button data-testid='stop-button'>Stop</button><textarea>draft</textarea>",
+                           baseURL: pane.service.home)
+        try await wait { pane.canToggleSidebar && !web.isLoading }
+        web.isHidden = true
+        pane.scheduleSuspension(after: .milliseconds(80), extensionLimit: .seconds(4), checkInterval: .milliseconds(60))
+        try await Task.sleep(for: .milliseconds(340))
+        #expect(web.superview === host)
+        _ = try await web.evaluateJavaScript("document.querySelector('button').disabled=true")
+        try await wait(for: 2) { web.superview == nil }
+        host.addSubview(web)
+        _ = try await web.evaluateJavaScript("document.querySelector('button').disabled=false")
+        pane.scheduleSuspension(after: .milliseconds(80), extensionLimit: .milliseconds(300), checkInterval: .seconds(1))
+        try await wait(for: 2) { web.superview == nil }
+        #expect(try await web.evaluateJavaScript("document.querySelector('textarea').value") as? String == "draft")
+    }
+
+    @Test func sidebarLeavesEmbeddedControlsAlone() async throws {
+        for service in AIService.allCases {
+            let pane = BrowserSession(service: service, dataStore: .nonPersistent())
+            pane.start(at: nil)
+            defer { pane.shutDown() }
+            let web = try #require(pane.view)
+            web.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
+            web.loadHTMLString("""
+                <article><div class="markdown"><button aria-label="Open sidebar"
+                onclick="this.dataset.clicked=1"><svg width="16" height="16"></svg></button></div></article>
+                """, baseURL: service.home)
+            try await wait { pane.canToggleSidebar && !web.isLoading }
+            pane.toggleSidebar()
+            let safe = try await web.evaluateJavaScript("""
+                const control = document.querySelector('button');
+                !control.dataset.clicked && getComputedStyle(control).display !== 'none'
+                """)
+            #expect(safe as? Bool == true)
+        }
+    }
+}
+
+extension WorkspaceTests {
+    @MainActor private final class NavigationCapture: NSObject, WKNavigationDelegate {
+        var urls: [URL] = []
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if let url = action.request.url { urls.append(url) }
+            return .cancel
+        }
+    }
+
+    @Test func openingFavoriteSupersedesDiscardRecoveryAndCoalescesClicks() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        let pane = model.session(.chatGPT)
+        defer { pane.shutDown() }
+        pane.start(at: nil)
+        let web = try #require(pane.view)
+        let source = try #require(URL(string: "https://chatgpt.com/c/source1"))
+        let target = try #require(URL(string: "https://chatgpt.com/c/target1"))
+        let favorite = try #require(SidebarLink(target, "B"))
+        web.loadHTMLString("<title>A</title>", baseURL: source)
+        try await wait { !web.isLoading && pane.current?.url == source }
+        pane.webViewWebContentProcessDidTerminate(web)
+        #expect(pane.discardedPageURL == source)
+        let capture = NavigationCapture()
+        web.navigationDelegate = capture
+        for _ in 0..<6 { model.open(favorite) }
+        try await wait { !capture.urls.isEmpty && !web.isLoading }
+        #expect(capture.urls == [target])
+        #expect(model.selected == .chatGPT)
+    }
+}

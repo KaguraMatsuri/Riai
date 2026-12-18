@@ -119,6 +119,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var updateQueued = false
     @ObservationIgnored private var pendingTitle: Task<Void, Never>?
+    @ObservationIgnored private var suspensionLimit: Task<Void, Never>?
     @ObservationIgnored private var pendingSuspension: Task<Void, Never>?
     @ObservationIgnored private var lastPageTitle: String?
     @ObservationIgnored private var appliedAccent = "#007aff"
@@ -128,6 +129,10 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var popupClose: NSObjectProtocol?
     private enum LoginStage { case provider, google }
     @ObservationIgnored private var signingIn: [ObjectIdentifier: LoginStage] = [:]
+    @ObservationIgnored private var navigation: WKNavigation?
+    @ObservationIgnored private var requestedURL: URL?
+    @ObservationIgnored private var retryURL: URL?
+    @ObservationIgnored private var pendingRetry: Task<Void, Never>?
     private var committed = false
     @ObservationIgnored private var lastCommitted: URL?
     @ObservationIgnored private var pageInterval: OSSignpostIntervalState?
@@ -240,17 +245,47 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    func scheduleSuspension(after delay: Duration) {
+    // Look only for stop-generation controls, never message text or input values.
+    // No polling during the ordinary grace period or while the pane is visible.
+    private static let generating = """
+        const stop = document.querySelectorAll(
+            'button[data-testid="stop-button"],button[data-testid="stop-generating"],' +
+            'button[data-test-id="stop-button"],button.stop-icon,' +
+            'button[aria-label="Stop generating" i],button[aria-label="Stop response" i],' +
+            'button[aria-label="Stop streaming" i],button[aria-label="Stop generating response" i],' +
+            'button[aria-label="停止生成"],button[aria-label="停止回答"],button[aria-label="停止回應"],' +
+            ':is(form,[data-testid="composer"],[class*="composer" i],input-area-v2) ' +
+            'button:is([aria-label="Stop" i],[aria-label="停止"],[aria-label="停止生成回覆"])'
+        );
+        return [...stop].some(b => !b.disabled &&
+            !b.closest('article,.markdown,[hidden],[inert],[aria-hidden=true],[aria-disabled=true]') &&
+            b.getClientRects().length > 0);
+        """
+
+    func scheduleSuspension(after delay: Duration, extensionLimit: Duration = .seconds(1200),
+                            checkInterval: Duration = .seconds(15)) {
         guard let view, pendingSuspension == nil else { return }
         let deadline = ContinuousClock.now + delay
         pendingSuspension = Task { [weak self, weak view] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard !Task.isCancelled, let self, let view, self.view === view else { return }
-            self.endGracePeriod()
-            // SwiftUI may already have detached the pane during a layout change.
-            guard view.window == nil || view.isHiddenOrHasHiddenAncestor else { return }
-            view.isHidden = true
-            view.removeFromSuperview()
+            guard !Task.isCancelled else { return }
+            let limit = deadline + extensionLimit
+            // A hung content process must not extend the native deadline.
+            self?.suspensionLimit = Task { [weak self, weak view] in
+                do { try await Task.sleep(until: limit, clock: .continuous) } catch { return }
+                guard !Task.isCancelled, let view else { return }
+                self?.suspendHiddenPage(view)
+            }
+            while !Task.isCancelled, ContinuousClock.now < limit, let view, self?.view === view,
+                  self?.canUsePage == true, view.window == nil || view.isHiddenOrHasHiddenAncestor {
+                let busy = try? await view.callAsyncJavaScript(Self.generating, arguments: [:],
+                                                               in: nil, contentWorld: .defaultClient)
+                guard busy as? Bool == true else { break }
+                let next = min(limit, ContinuousClock.now + checkInterval)
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled, let view else { return }
+            self?.suspendHiddenPage(view)
         }
         keepActiveDuringGracePeriod(view)
     }
@@ -274,9 +309,19 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             """, arguments: [:], in: nil, in: .defaultClient, completionHandler: { _ in })
     }
 
+    private func suspendHiddenPage(_ page: WKWebView) {
+        guard view === page else { return }
+        cancelSuspension()
+        guard page.window == nil || page.isHiddenOrHasHiddenAncestor else { return }
+        page.isHidden = true
+        page.removeFromSuperview()
+    }
+
     func cancelSuspension() {
         guard let pendingSuspension else { return }
         pendingSuspension.cancel()
+        suspensionLimit?.cancel()
+        suspensionLimit = nil
         endGracePeriod()
     }
 
@@ -297,6 +342,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         pendingTitle = nil
         lastPageTitle = nil
         closePopup()
+        resetNavigation()
         signingIn.removeAll()
         blockedLoginHost = nil
         observations.removeAll()
@@ -329,14 +375,41 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func navigate(_ target: URL) {
         guard service.destination(target) == .web, let view else { return }
+        if requestedURL == target, navigation != nil, view.isLoading { return }
+        let discarded = discardedPageURL != nil
+        resetNavigation()
         blockedLoginHost = nil
         if current?.url == target, failure == nil, !view.isLoading { focus(); return }
         pageFailure = nil
-        if let item = Site.item(target), let entry = (view.backForwardList.backList.reversed() + view.backForwardList.forwardList)
+        if !discarded, let item = Site.item(target), let entry = (view.backForwardList.backList.reversed() + view.backForwardList.forwardList)
             .first(where: { $0.url == item.url }) {
-            view.go(to: entry)
+            navigation = view.go(to: entry)
+            requestedURL = target
         } else {
-            view.load(URLRequest(url: target))
+            loadPage(target, in: view)
+        }
+    }
+
+    private func resetNavigation() {
+        pendingRetry?.cancel()
+        pendingRetry = nil
+        navigation = nil
+        requestedURL = nil
+        retryURL = nil
+    }
+
+    // Only app-created GETs are eligible. Never retry history, forms or arbitrary links.
+    func canRetryPage(_ target: URL) -> Bool {
+        target == service.home || (service == .grok && target == Site.imagine) ||
+            (AIService.matching(target) == service && Site.item(target)?.url == target)
+    }
+
+    private func loadPage(_ target: URL, in view: WKWebView, retrying: Bool = false) {
+        resetNavigation()
+        navigation = view.load(URLRequest(url: target))
+        requestedURL = target
+        if !retrying, canRetryPage(target), signingIn[ObjectIdentifier(view)] == nil {
+            retryURL = target
         }
     }
 
@@ -353,11 +426,12 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func resumeDiscardedPage() {
-        guard let target = discardedPageURL else { return }
-        view?.load(URLRequest(url: target))
+        guard let target = discardedPageURL, let view else { return }
+        loadPage(target, in: view)
     }
 
     func retry() {
+        resetNavigation()
         if case .signIn = pageFailure { restartSignIn(); return }
         if blockedLoginHost != nil { restartSignIn(); return }
         pageFailure = nil
@@ -366,6 +440,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func restartSignIn() {
+        resetNavigation()
         // Start a fresh flow instead of replaying a single-use authorization response.
         closePopup()
         blockedLoginHost = nil
@@ -442,6 +517,8 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === view else { return }
+        if navigation !== self.navigation { resetNavigation() }
+        self.navigation = navigation
         blockedLoginHost = nil
         finishInterval()
         pageInterval = Self.trace.beginInterval("Page navigation")
@@ -457,7 +534,15 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        if webView === view, navigation === self.navigation { retryURL = nil }
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if webView === view {
+            guard navigation === self.navigation else { return }
+            retryURL = nil
+        }
         if let url = webView.url, service.destination(url) == .web {
             signingIn[ObjectIdentifier(webView)] = nil
         }
@@ -469,14 +554,15 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === view else { return }
+        guard webView === view, navigation === self.navigation else { return }
+        resetNavigation()
         finishInterval()
         committed = true
         readState()
         refreshWebsiteAccent()
     }
 
-    private func failed(_ webView: WKWebView, _ error: Error) {
+    private func failed(_ webView: WKWebView, _ navigation: WKNavigation?, _ error: Error, provisional: Bool) {
         let nsError = error as NSError
         let cancelled = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) ||
             (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
@@ -487,7 +573,23 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             }
             return
         }
+        guard navigation === self.navigation else { return }
+        let target = retryURL
+        resetNavigation()
         finishInterval()
+        if provisional, navigation != nil, let target, nsError.domain == NSURLErrorDomain,
+           [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost].contains(nsError.code),
+           signingIn[ObjectIdentifier(webView)] == nil, blockedLoginHost == nil {
+            let source = webView.url
+            pendingRetry = Task { [weak self, weak webView] in
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, let webView, self.view === webView, !self.clearing,
+                      self.navigation == nil, webView.url == source, !webView.isLoading,
+                      self.signingIn[ObjectIdentifier(webView)] == nil, self.blockedLoginHost == nil else { return }
+                self.loadPage(target, in: webView, retrying: true)
+            }
+            return
+        }
         if cancelled {
             if !webView.isLoading, lastCommitted != nil, webView.url == lastCommitted {
                 committed = true
@@ -501,11 +603,11 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        failed(webView, error)
+        failed(webView, navigation, error, provisional: false)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        failed(webView, error)
+        failed(webView, navigation, error, provisional: true)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -517,6 +619,7 @@ final class BrowserSession: NSObject, WKNavigationDelegate {
             return
         }
         finishInterval()
+        resetNavigation()
         pageFailure = .processExited
         loading = false
     }

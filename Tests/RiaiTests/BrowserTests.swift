@@ -748,3 +748,31 @@ struct BrowserTests {
         Issue.record("No email sign-in control at \(view.url?.host() ?? "-"), title=\(view.title ?? "-")")
     }
 }
+
+extension BrowserTests {
+    @Test func retryTargetsAreCanonicalAndLocal() throws {
+        for site in AIService.allCases {
+            let session = BrowserSession(service: site, dataStore: .nonPersistent())
+            #expect(session.canRetryPage(site.home))
+            #expect(!session.canRetryPage(site.signIn))
+            for suffix in ["?code=1", "#callback", "/auth/callback", "/api/download", "/c/123456?token=1"] {
+                let target = try #require(URL(string: "https://\(site.host)\(suffix)"))
+                #expect(!session.canRetryPage(target))
+            }
+            #expect(session.canRetryPage(Site.imagine) == (site == .grok))
+        }
+    }
+
+    @Test func lateNavigationFailureCannotCoverNewDocument() async throws {
+        let session = BrowserSession(dataStore: .nonPersistent())
+        session.start(at: nil)
+        defer { session.shutDown() }
+        let web = try #require(session.view)
+        let first = try #require(web.loadHTMLString("<title>A</title>", baseURL: Site.home))
+        try await waitFor("A") { session.title == "A" && !web.isLoading }
+        web.loadHTMLString("<title>B</title>", baseURL: Site.home)
+        try await waitFor("B") { session.title == "B" && !web.isLoading }
+        session.webView(web, didFailProvisionalNavigation: first, withError: URLError(.networkConnectionLost))
+        #expect(session.failure == nil && session.canToggleSidebar)
+    }
+}

@@ -91,9 +91,7 @@ struct TitleBarDoubleClick: NSViewRepresentable {
                 return true
             }
             let id = zoom.animationID
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.24
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.74, 0.24, 1)
+            NSAnimationContext.runAnimationGroup { _ in
                 window.animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
                 Task { @MainActor in self?.zoom.finish(id) }

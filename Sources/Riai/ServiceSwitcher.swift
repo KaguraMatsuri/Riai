@@ -13,7 +13,9 @@ struct ServiceSwitcher: NSViewRepresentable {
     }
 
     func updateNSView(_ strip: Strip, context: Context) {
-        strip.onSelect = { [weak model] service in model?.select(service) }
+        strip.onSelect = { [weak model] service in
+            if let model { BrowserSurface.select(service, in: model) }
+        }
         strip.update(selected: model.selected, enabled: !model.clearing,
                      reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
                      compact: compact)
@@ -76,12 +78,11 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         private var compact = false
         private var preview: Int?
-        private let indicator = NSView()
+        private let indicator = NSGlassEffectView()
         private var buttons: [NSButton] = []
         private var selected: AIService?
         private var usesSolidFill: Bool?
         private var reduceMotion = false
-        private let glint = CAGradientLayer()
         private var press: (origin: CGPoint, index: Int)?
         private var escapeMonitor: Any?
         var onSelect: ((AIService) -> Void)?
@@ -91,22 +92,9 @@ struct ServiceSwitcher: NSViewRepresentable {
             wantsLayer = true
             indicator.wantsLayer = true
             indicator.setAccessibilityElement(false)
-            // The picker already has its own glass. Keep the labels above
-            // the animated tint and its raised rim.
-            indicator.layer?.cornerRadius = Self.height / 2
-            indicator.layer?.masksToBounds = false
-            glint.startPoint = CGPoint(x: 0, y: 0.25)
-            glint.endPoint = CGPoint(x: 1, y: 0.75)
-            glint.colors = [0, 0.28, 0].map { NSColor.white.withAlphaComponent($0).cgColor }
-            glint.bounds = NSRect(x: 0, y: 0, width: 28, height: Self.height)
-            glint.cornerRadius = Self.height / 2
-            glint.opacity = 0
-            indicator.layer?.addSublayer(glint)
+            indicator.cornerRadius = Self.height / 2
             addSubview(indicator)
 
-            // The raised and resting states share the same layer, including
-            // when a drag interrupts a click that is still animating.
-            indicator.layer?.shadowColor = NSColor.black.cgColor
             NotificationCenter.default.addObserver(self, selector: #selector(cancelPress),
                 name: NSApplication.didResignActiveNotification, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(refreshColors),
@@ -199,7 +187,6 @@ struct ServiceSwitcher: NSViewRepresentable {
             cancelPress()
             press = (convert(event.locationInWindow, from: nil), index)
             showSelection(index)
-            applyTint()
             place(over: buttons[index].frame, animate: true)
             escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] key in
                 guard key.keyCode == 53, let self, self.press != nil else { return key }
@@ -233,7 +220,19 @@ struct ServiceSwitcher: NSViewRepresentable {
             showSelection(index)
             let opacity: CGFloat = inRange ? 1 : 0.4
             if indicator.alphaValue != opacity { indicator.alphaValue = opacity }
-            place(over: rect, animate: false)
+            guard let layer = indicator.layer, layer.bounds.width > 0 else { return }
+            // Rebuilding glass at every fractional width is expensive. Move
+            // just its backing layer until the drag commits or is cancelled.
+            let target = rect.insetBy(dx: -2, dy: -3)
+            let x = target.minX + layer.anchorPoint.x * target.width
+            // AppKit restores the model transform on layout. Hold the preview
+            // on the presentation layer, with no running animation clock.
+            let drag = CABasicAnimation(keyPath: "transform")
+            drag.speed = 0
+            drag.fromValue = CATransform3DScale(CATransform3DMakeTranslation(x - layer.position.x, 0, 0),
+                                               target.width / layer.bounds.width, 1, 1)
+            stopMovement()
+            layer.add(drag, forKey: "dragPreview")
         }
 
         private func endTracking() -> Bool {
@@ -242,7 +241,6 @@ struct ServiceSwitcher: NSViewRepresentable {
             if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
             escapeMonitor = nil
             indicator.alphaValue = 1
-            applyTint()
             return true
         }
 
@@ -264,33 +262,12 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         @objc private func refreshColors() {
             if let preview { showSelection(preview, force: true) }
-            applyTint()
-        }
-
-        private func applyTint() {
-            guard let solid = usesSolidFill, let layer = indicator.layer else { return }
-            effectiveAppearance.performAsCurrentDrawingAppearance {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                let lifted = press != nil
-                let base = NSColor(white: dark ? (lifted ? 0.44 : 0.36) : 1, alpha: 1)
-                layer.backgroundColor = base.withAlphaComponent(solid ? 1 : lifted ? 0.64 : 0.86).cgColor
-                layer.borderWidth = solid ? 1 : 0.65
-                layer.borderColor = solid ? NSColor.secondaryLabelColor.cgColor
-                    : NSColor.white.withAlphaComponent(dark ? 0.24 : 0.95).cgColor
-                layer.shadowOpacity = lifted ? 0.27 : dark ? 0.22 : 0.16
-                layer.shadowRadius = lifted ? 5 : 2
-                layer.shadowOffset = CGSize(width: 0, height: lifted ? -2.5 : -0.75)
-                CATransaction.commit()
-            }
         }
 
         func update(selected service: AIService, enabled: Bool, reduceMotion: Bool, reduceTransparency: Bool, compact: Bool = false) {
             guard let index = AIService.allCases.firstIndex(of: service) else { return }
             if reduceMotion && !self.reduceMotion {
-                indicator.layer?.removeAllAnimations()
-                glint.removeAllAnimations()
+                stopMovement()
             }
             self.reduceMotion = reduceMotion
             let resized = self.compact != compact
@@ -302,8 +279,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             }
             if usesSolidFill != reduceTransparency {
                 usesSolidFill = reduceTransparency
-                applyTint()
-                if reduceTransparency { glint.removeAllAnimations() }
+                indicator.tintColor = reduceTransparency ? .controlBackgroundColor : nil
             }
             for button in buttons where button.isEnabled != enabled { button.isEnabled = enabled }
             if selected != service { move(to: service, index: index) }
@@ -320,59 +296,40 @@ struct ServiceSwitcher: NSViewRepresentable {
             place(over: buttons[index].frame, animate: animate)
         }
 
-        private func place(over target: CGRect, animate: Bool) {
-            guard let layer = indicator.layer else { return }
-            let lifted = press != nil
-            let rect = lifted ? target.insetBy(dx: -2, dy: -3) : target
-            if indicator.frame == rect && layer.animationKeys() == nil && glint.animationKeys() == nil { return }
-            let from = layer.animation(forKey: "position.x") != nil
-                ? (layer.presentation()?.frame ?? indicator.frame) : indicator.frame
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer { CATransaction.commit() }
-            layer.removeAllAnimations()
-            glint.removeAllAnimations()
-            indicator.frame = rect
-            layer.cornerRadius = rect.height / 2
-            guard animate, window != nil, !reduceMotion, from.width > 0, from != rect else { return }
+        private func stopMovement() {
+            indicator.layer?.removeAnimation(forKey: "position")
+            indicator.layer?.removeAnimation(forKey: "bounds")
+        }
 
-            // Interpolate both edges from the actual in-flight capsule. The
-            // leading edge stretches, the trailing edge catches up and settles.
-            let distance = rect.midX - from.midX
-            let stretch = min(10, abs(distance) * 0.14)
-            let bounce = min(1, max(-1, distance))
-            let times: [NSNumber] = [0, 0.24, 0.63, 0.84, 1]
-            let widths = [from.width, (from.width + rect.width) / 2 + stretch,
-                          rect.width + 2, rect.width - 1, rect.width]
-            let centers = [from.midX, from.midX + distance * 0.40, rect.midX - distance * 0.025,
-                           rect.midX + bounce, rect.midX]
-            let positions = zip(centers, widths).map { $0 + (layer.anchorPoint.x - 0.5) * $1 }
-            func animateValues(_ target: CALayer, _ key: String, _ values: [CGFloat]) {
-                let track = CAKeyframeAnimation(keyPath: key)
-                track.duration = lifted ? 0.16 : abs(distance) < 30 ? 0.20 : 0.28
-                track.keyTimes = times
-                track.values = values
-                track.calculationMode = .cubic
-                target.add(track, forKey: key)
+        private func place(over target: CGRect, animate: Bool) {
+            let rect = press == nil ? target : target.insetBy(dx: -2, dy: -3)
+            guard let layer = indicator.layer else { return }
+            if indicator.frame == rect && layer.animation(forKey: "dragPreview") == nil {
+                if !animate { stopMovement() }
+                return
             }
-            animateValues(layer, "position.x", positions)
-            animateValues(layer, "bounds.size.width", widths)
-            if from.height != rect.height {
-                let delta = rect.height - from.height
-                let heights = [from.height, from.height + delta * 0.65, rect.height + delta * 0.08,
-                               rect.height - delta * 0.03, rect.height]
-                animateValues(layer, "bounds.size.height", heights)
-                animateValues(layer, "position.y", heights.map { rect.midY + (layer.anchorPoint.y - 0.5) * $0 })
-                animateValues(layer, "cornerRadius", heights.map { $0 / 2 })
+
+            // Resume from the visible edges when a drag or click is interrupted.
+            let moving = animate && !reduceMotion && window != nil && !indicator.frame.isEmpty
+            let visible = moving ? (layer.presentation() ?? layer).frame : .zero
+            layer.removeAnimation(forKey: "dragPreview")
+            stopMovement()
+            indicator.frame = rect
+            if indicator.cornerRadius != rect.height / 2 { indicator.cornerRadius = rect.height / 2 }
+            guard moving else { return }
+
+            let position = CGPoint(x: visible.minX + layer.anchorPoint.x * visible.width,
+                                   y: visible.minY + layer.anchorPoint.y * visible.height)
+            if position != layer.position {
+                let slide = CABasicAnimation(keyPath: "position")
+                slide.fromValue = position
+                layer.add(slide, forKey: "position")
             }
-            guard !lifted, usesSolidFill == false else { return }
-            let sweep: [CGFloat] = [0, 0.22, 0.72, 0.94, 1]
-            let light = zip(sweep, widths).map { fraction, width in
-                glint.bounds.midX + (distance >= 0 ? fraction : 1 - fraction) * (width - glint.bounds.width)
+            if visible.size != layer.bounds.size {
+                let resize = CABasicAnimation(keyPath: "bounds")
+                resize.fromValue = CGRect(origin: layer.bounds.origin, size: visible.size)
+                layer.add(resize, forKey: "bounds")
             }
-            glint.position = CGPoint(x: 0, y: rect.height / 2)
-            animateValues(glint, "position.x", light)
-            animateValues(glint, "opacity", [0, 0.85, 0.65, 0.25, 0])
         }
     }
 }

@@ -172,9 +172,9 @@ struct PaneGrid: View {
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .coordinateSpace(name: "panes")
             .clipped()
-            .animation(reduceMotion || single ? nil : .smooth(duration: 0.27), value: !single && model.expanded)
-            .animation(reduceMotion || single ? nil : .easeOut(duration: 0.18), value: single ? [] : model.order)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: !single && model.stacked)
+            .animation(reduceMotion || single ? nil : .easeInOut, value: !single && model.expanded)
+            .animation(reduceMotion || single ? nil : .easeOut, value: single ? [] : model.order)
+            .animation(reduceMotion ? nil : .easeOut, value: !single && model.stacked)
         }
         .background(.bar)
     }

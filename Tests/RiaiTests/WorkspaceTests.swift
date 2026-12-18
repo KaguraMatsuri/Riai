@@ -757,15 +757,23 @@ extension WorkspaceTests {
             changes.removeAll()
             try mouse(.leftMouseDown, at: points[0], in: window)
             #expect(lens.alphaValue == 1 && lens.frame.height > buttons[0].frame.height)
+            let glass = try #require(lens.layer)
+            let originalSize = glass.bounds.size
             for index in [1, 3, 2] {
                 try mouse(.leftMouseDragged, at: points[index], in: window)
-                #expect(abs(lens.frame.midX - buttons[index].frame.midX) < 1)
-                #expect(lens.frame.minX >= buttons[index].frame.minX - 2)
-                #expect(lens.frame.maxX <= buttons[index].frame.maxX + 2)
+                let target = buttons[index].frame.insetBy(dx: -2, dy: -3)
+                try await wait(for: 1) {
+                    guard let shown = glass.presentation()?.frame else { return false }
+                    return abs(shown.minX - target.minX) < 0.01 && abs(shown.maxX - target.maxX) < 0.01 &&
+                        shown.minY == target.minY && shown.height == target.height
+                }
+                #expect(glass.bounds.size == originalSize)
+                #expect(glass.animation(forKey: "dragPreview")?.speed == 0)
                 #expect(changes.isEmpty)
             }
             try mouse(.leftMouseUp, at: points[2], in: window)
             #expect(changes == [.gemini])
+            #expect(glass.animation(forKey: "dragPreview") == nil)
             #expect(lens.frame == buttons[2].frame && lens.alphaValue == 1)
             try mouse(.leftMouseDown, at: points[1], in: window)
             try mouse(.leftMouseUp, at: CGPoint(x: points[1].x, y: -70), in: window)
@@ -1005,9 +1013,9 @@ extension WorkspaceTests {
             guard let x = indicator.layer?.presentation()?.frame.minX else { return false }
             return x > frames[0].minX && x < frames[3].minX
         }
-        let glint = try #require(indicator.layer?.sublayers?.first as? CAGradientLayer)
-        #expect(glint.animation(forKey: "opacity") != nil)
-        #expect(indicator.layer?.animation(forKey: "bounds.size.width") != nil)
+        #expect(indicator is NSGlassEffectView)
+        #expect(indicator.layer?.animation(forKey: "position") is CABasicAnimation)
+        #expect(indicator.layer?.animation(forKey: "bounds") is CABasicAnimation)
         // Reverse before the first transition finishes.
         strip.update(selected: .chatGPT, enabled: true, reduceMotion: false, reduceTransparency: false)
         try await wait(for: 1) {
@@ -1042,7 +1050,7 @@ extension WorkspaceTests {
         }
         strip.update(selected: .gemini, enabled: true, reduceMotion: true, reduceTransparency: true)
         #expect(indicator.frame == frames[2])
-        #expect(glint.animationKeys()?.isEmpty ?? true)
+        #expect((indicator as? NSGlassEffectView)?.tintColor == .controlBackgroundColor)
         #expect(indicator.layer?.animationKeys()?.isEmpty ?? true)
     }
 }
@@ -1486,6 +1494,34 @@ extension WorkspaceTests {
         }
 
         let container = try #require(model.active.view?.superview)
+        // A burst can complete before SwiftUI runs another layout pass.
+        // Every warm selection must already own the single AppKit surface.
+        for site in sites + sites.reversed() {
+            BrowserSurface.select(site, in: model)
+            let next = try #require(pages[site])
+            #expect(next.superview === container && !next.isHiddenOrHasHiddenAncestor)
+            #expect(pages.values.filter { !$0.isHiddenOrHasHiddenAncestor } == [next])
+            #expect((window.firstResponder as? NSView)?.isDescendant(of: next) == true)
+        }
+        host.layoutSubtreeIfNeeded()
+        #expect(model.active.view === pages[.grok])
+        BrowserSurface.select(.claude, in: model)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            try await wait(for: 1) {
+                guard let opacity = container.layer?.presentation()?.opacity else { return false }
+                return opacity > 0.86 && opacity < 1
+            }
+            BrowserSurface.select(.chatGPT, in: model)
+            try await wait(for: 1) {
+                guard let offset = container.layer?.presentation()?.transform.m41 else { return false }
+                return offset < 0 && offset > -9
+            }
+            BrowserSurface.select(.claude, in: model)
+            try await wait(for: 1) {
+                guard let offset = container.layer?.presentation()?.transform.m41 else { return false }
+                return offset > 0 && offset < 9
+            }
+        }
         var detachments = 0
         var durations: [Double] = []
         for _ in 0..<5 {
@@ -1817,6 +1853,41 @@ extension WorkspaceTests {
                 })()
                 """)
             #expect(result as? Bool == true)
+        }
+    }
+
+    @Test func websiteOwnsControlAndPopupTransitions() async throws {
+        _ = NSApplication.shared
+        for service in AIService.allCases {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: service, enabled: true, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1080, height: 740), configuration: config)
+            web.loadHTMLString("""
+                <title>Ready</title>
+                <style>
+                #app-sidebar { transition: transform .3s linear }
+                button, [role=dialog] { transition: transform .2s ease-in }
+                </style>
+                <aside id="app-sidebar"><header><button data-icon-button>Action</button></header></aside>
+                <div role="dialog"><footer><button>Cancel</button></footer></div>
+                <div role="menu"><button role="menuitem">Action</button></div>
+                """, baseURL: service.home)
+            try await wait { !web.isLoading && web.title == "Ready" }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                    const style = query => getComputedStyle(document.querySelector(query));
+                    return style('#app-sidebar').transitionTimingFunction === 'linear' &&
+                        style('[role=dialog]').transitionTimingFunction === 'ease-in' &&
+                        style('footer button').transitionProperty === 'transform' &&
+                        style('[role=menu]').transitionDuration === '0s' &&
+                        style('[role=menu]').boxShadow !== 'none' &&
+                        style('[role=dialog]').boxShadow !== 'none';
+                })()
+                """)
+            #expect(result as? Bool == true, "Unexpected transition on \(service.rawValue)")
         }
     }
 

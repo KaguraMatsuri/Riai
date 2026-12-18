@@ -519,16 +519,24 @@ enum WebAppearance {
         if service == .grok { return grokSidebar }
         let selector = sidebarSelector(for: service)
         let shell = ":is(\(selector)):not(:is(\(selector)) :is(\(selector)))"
-        // Claude can scroll the shell itself. Its background stays on the
-        // viewport, while an absolute pseudo-element scrolls with the rows.
-        let desktopMaterial = service == .claude ? #"""
-        @media (min-width: 768px) {
-            :root \#(shell) { border-radius: 23px !important; }
-        }
-        """# : #"""
+        // Match the outer rail once per viewport. ChatGPT needs its accent
+        // scoped to the rail and a separate desktop backing behind the rows.
+        let border = """
+        border-color: transparent !important;
+        scrollbar-width: thin;
+        """
+        let fill = """
+        background: var(--riai-sidebar-fill) !important;
+        box-shadow: var(--riai-sidebar-shadow) !important;
+        """
+        let accent = "accent-color: var(--riai-accent);"
+        let material = service == .chatGPT ? #"""
         @media (min-width: 768px) {
             :where(\#(shell)) { position: relative; }
             :root \#(shell) {
+                \#(border)
+                \#(accent)
+                border-radius: 22px !important;
                 isolation: isolate;
                 background: transparent !important;
                 box-shadow: none !important;
@@ -537,9 +545,25 @@ enum WebAppearance {
                 \#(glassPanel)
             }
         }
+        @media not all and (min-width: 768px) {
+            :root \#(shell) {
+                \#(border)
+                \#(accent)
+                \#(fill)
+                border-radius: 22px !important;
+            }
+        }
+        """# : #"""
+        :root { \#(accent) }
+        /* Claude scrolls the shell itself. Keep the glass on the viewport. */
+        :root \#(shell) {
+            \#(border)
+            \#(fill)
+            border-radius: 22px !important;
+            \#(service == .claude ? "@media (min-width: 768px) { border-radius: 23px !important; }" : "")
+        }
         """#
         let desktop = service == .gemini ? "" : #"""
-        \#(desktopMaterial)
         /* Only clear structural backing layers. A history row may use the same color token. */
         :root \#(shell) :is([data-sidebar="sidebar"], [data-slot="sidebar-inner"],
             [data-testid="sidebar-content"], [data-testid="sidebar-nav"]),
@@ -550,18 +574,9 @@ enum WebAppearance {
         }
         """#
         return #"""
-        :root \#(service == .chatGPT ? shell : "") { accent-color: var(--riai-accent); }
+        \#(material)
         :root.dark, :root[data-theme="dark"], body.dark-theme { color-scheme: dark; }
         :root.light, :root[data-theme="light"], body.light-theme { color-scheme: light; }
-        /* A sidebar often contains another matching nav. Paint one shell.
-           Leave composite rows, menu triggers and selection to the site. */
-        :root \#(shell) {
-            background: var(--riai-sidebar-fill) !important;
-            border-color: transparent !important;
-            border-radius: 22px !important;
-            box-shadow: var(--riai-sidebar-shadow) !important;
-            scrollbar-width: thin;
-        }
         :is(\#(selector)) :is(nav, .mat-drawer-inner-container, [role="navigation"], side-navigation-content) {
             background-color: transparent !important;
             scrollbar-width: thin;
@@ -709,9 +724,6 @@ enum WebAppearance {
             &:active {
                 background-color: color-mix(in srgb, var(--riai-accent) 26%, var(--riai-control)) !important;
             }
-            @media (prefers-reduced-motion: no-preference) {
-                transition: background-color 115ms ease-out, box-shadow 115ms ease-out;
-            }
         }
         """#
     }
@@ -777,24 +789,8 @@ enum WebAppearance {
             --riai-popup-radius: 10px;
             color: var(--riai-ink) !important;
         }
-        /* Keep Grok's transition durations and geometry. In particular, zero
-           duration when dragging the divider must stay zero. */
-        @media (prefers-reduced-motion: no-preference) {
-            #app-sidebar, #app-sidebar > div:first-child:has(> header) {
-                transition-timing-function: cubic-bezier(.28, .72, .26, 1) !important;
-            }
-            :where(#app-sidebar button, [data-leading-chrome] button, [role="menu"] [role^="menuitem"]) {
-                transition: background-color 105ms ease-out;
-            }
-            :where(\#(popup)) {
-                transition: opacity 130ms ease-out;
-            }
-            @starting-style {
-                :where(\#(popup)) {
-                    opacity: 0;
-                }
-            }
-        }
+        /* Let the site own menu and dialog transitions. In particular, do
+           not match every popup selector again to force entry opacity. */
         @media (prefers-reduced-motion: reduce) {
             #app-sidebar, #app-sidebar > div:first-child:has(> header) {
                 transition-duration: 0s !important;
@@ -1112,7 +1108,7 @@ enum WebAppearance {
             @media (prefers-reduced-motion:no-preference) {
                 [data-riai-fold], [data-riai-fold-content] {
                     transition: translate 210ms, margin-inline-start 210ms, left 210ms, inline-size 210ms, visibility 210ms !important;
-                    transition-timing-function:cubic-bezier(.22,.72,.24,1) !important;
+                    transition-timing-function:ease-out !important;
                 }
             }
         }`;
@@ -1228,7 +1224,7 @@ enum WebAppearance {
     @media(max-width:767px) {
         aside#ds-sidebar[data-riai-drawer="open"]:not([inert]) {transform:none!important}
         @media(prefers-reduced-motion:no-preference) {
-            aside#ds-sidebar[data-riai-drawer] {transition:transform 210ms cubic-bezier(.22,.72,.24,1)!important}
+            aside#ds-sidebar[data-riai-drawer] {transition:transform 210ms ease-out!important}
         }
     }
     """#

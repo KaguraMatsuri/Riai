@@ -51,7 +51,7 @@ struct RiaiApp: App {
             }
             CommandMenu(language.text(.workspace)) {
                 ForEach(Array(AIService.allCases.enumerated()), id: \.element) { index, service in
-                    Button(service.rawValue) { present(); model.select(service) }
+                    Button(service.rawValue) { present(); BrowserSurface.select(service, in: model) }
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
                 }
                 Divider()
@@ -355,12 +355,26 @@ struct BrowserSurface: NSViewRepresentable {
     let draggingDivider: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // Only one SwiftUI surface and one layout pass on a direct switch. WebKit
-    // retains its backing layers and history. Briefly parked pages stay
-    // attached until the session's suspension deadline.
+    // Warm single-page switches can take place in the current event. SwiftUI
+    // still owns the toolbar, cold starts and moves between grid cells.
+    static func select(_ next: AIService, in model: WorkspaceModel) {
+        let previous = model.active.view
+        let host = previous?.superview as? Host
+        let single = model.order.count == 1
+        model.select(next)
+        guard single, !model.clearing, model.selected == next, let host, host.single,
+              host.window != nil, host.active === previous, !host.isHiddenOrHasHiddenAncestor,
+              let page = model.active.view, page !== previous,
+              page.superview == nil || page.superview === host else { return }
+        host.show(page, service: next, animate: !host.reduceMotion)
+        model.active.focus()
+    }
+
     final class Host: NSView {
         var active: WKWebView?
         var service: AIService?
+        var single = false
+        var reduceMotion = false
 
         override var isFlipped: Bool { true }
         var draggingDivider = false {
@@ -414,23 +428,18 @@ struct BrowserSurface: NSViewRepresentable {
             let order = AIService.allCases
             let start = previous.flatMap { order.firstIndex(of: $0) } ?? 0
             let end = order.firstIndex(of: next) ?? 0
-            // Rejoin the original slide and fade halfway through. Simply
-            // easing from the interrupted offset to zero loses all movement
-            // after a few rapid switches.
-            let current = layer?.animation(forKey: "pageChange") == nil ? nil : layer?.presentation()
+            // Each page enters from its own direction. Reusing the outgoing
+            // page's remaining offset would lose motion on rapid reversals.
+            let slide = CABasicAnimation(keyPath: "transform.translation.x")
+            slide.fromValue = start <= end ? 9 : -9
+            slide.toValue = 0
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.86
+            fade.toValue = 1
             let transition = CAAnimationGroup()
-            transition.duration = 0.16
-            func track(_ path: String, from: CGFloat, to: CGFloat, interrupted: CGFloat?) -> CAKeyframeAnimation {
-                let animation = CAKeyframeAnimation(keyPath: path)
-                animation.duration = transition.duration
-                animation.values = [interrupted ?? from, (from + to) / 2, to]
-                return animation
-            }
-            transition.animations = [
-                track("transform.translation.x", from: start <= end ? 9 : -9, to: 0, interrupted: current?.transform.m41),
-                track("opacity", from: 0.86, to: 1, interrupted: current.map { CGFloat($0.opacity) })
-            ]
-            transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.3, 1)
+            transition.animations = [slide, fade]
+            transition.duration = NSAnimationContext.current.duration
+            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer?.add(transition, forKey: "pageChange")
         }
     }
@@ -444,19 +453,20 @@ struct BrowserSurface: NSViewRepresentable {
     func updateNSView(_ host: Host, context: Context) {
         // SwiftUI can keep an outgoing grid alive while the same page moves to a new host.
         guard single == (model.order.count == 1), model.visible.contains(service) else { return }
+        host.reduceMotion = reduceMotion
         host.draggingDivider = draggingDivider
         let coordinator = context.coordinator
-        guard host.active !== view || coordinator.single != single else {
+        guard host.active !== view || host.single != single else {
             if reduceMotion { host.layer?.removeAnimation(forKey: "pageChange") }
             return
         }
         // A zoomed cell can become the single-page host and later return to
         // the grid. Drop parked pages and restore click tracking on re-entry.
         coordinator.stop()
-        if coordinator.single && !single {
+        if host.single && !single {
             for page in host.subviews where page !== view { page.removeFromSuperview() }
         }
-        coordinator.single = single
+        host.single = single
         host.show(view, service: service, animate: single && !reduceMotion)
         guard let view else { return }
         if !single { coordinator.observe(view, model: model, service: service) }
@@ -471,7 +481,6 @@ struct BrowserSurface: NSViewRepresentable {
     // Observe the native click without adding a transparent view over WebKit.
     @MainActor final class Coordinator {
         private var monitor: Any?
-        var single = false
         func observe(_ view: WKWebView, model: WorkspaceModel, service: AIService) {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
                 [weak view, weak model] event in

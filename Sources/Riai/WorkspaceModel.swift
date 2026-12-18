@@ -56,7 +56,7 @@ final class WorkspaceModel {
     var downloading: Bool { sessions.values.contains { $0.files.active > 0 } }
 
     // Sessions stay lightweight until the main window starts loading pages.
-    init(defaults: UserDefaults = .standard, temporary: Bool = false, suspensionDelay: Duration = .seconds(30)) {
+    init(defaults: UserDefaults = .standard, temporary: Bool = false, suspensionDelay: Duration = .seconds(600)) {
         self.defaults = defaults
         self.suspensionDelay = suspensionDelay
         Self.layoutWrites.sync {}
@@ -76,13 +76,37 @@ final class WorkspaceModel {
 
     func session(_ service: AIService) -> BrowserSession { sessions[service]! }
 
-    // Start only the restored viewport. PageContent handles later first visits.
-    func startPages(load: (BrowserSession) -> Void = { $0.start() }) {
+    // Keep the foreground path synchronous so a manual selection never waits
+    // for the window's background startup queue.
+    func startVisiblePages(load: (BrowserSession) -> Void) {
         guard !Task.isCancelled, !clearing else { return }
         let first = active
         if first.view == nil { load(first) }
         for service in visible where service != first.service && session(service).view == nil {
             load(session(service))
+        }
+    }
+
+    func startPages(load: (BrowserSession) -> Void = { $0.start() }) async {
+        startVisiblePages(load: load)
+        let first = active
+        guard let initialView = first.view else { return }
+
+        for service in AIService.allCases where session(service).view == nil {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            // Clearing data can finish before the sleep ends. Never resume
+            // a previous profile's queue after the original view is replaced.
+            guard !Task.isCancelled, !clearing, first.view === initialView else { return }
+            let pane = session(service)
+            guard pane.view == nil, !visible.contains(service) else { continue }
+            load(pane)
+            // Use a real viewport for responsive sites. The existing host
+            // fits and unhides this same view when the user selects it.
+            pane.scheduleSuspension(after: suspensionDelay)
+            pane.view?.isHidden = true
+            if let size = active.view?.bounds.size, size.width > 0, size.height > 0 {
+                pane.view?.setFrameSize(size)
+            }
         }
     }
 

@@ -19,7 +19,7 @@ struct RiaiApp: App {
         let language = session.language
         Window("Riai", id: "main") {
             Workspace(model: model)
-                .task { model.startPages() }
+                .task { await model.startPages() }
                 .task(id: automaticUpdates) {
                     guard automaticUpdates else { return }
                     do {

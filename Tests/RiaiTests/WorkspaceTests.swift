@@ -1168,7 +1168,88 @@ extension WorkspaceTests {
 }
 
 extension WorkspaceTests {
-    @Test func startupLoadsOnlyVisiblePagesOnce() async throws {
+    @Test func staggeredStartupReusesHiddenPages() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        var starts: [AIService] = []
+        var times: [ContinuousClock.Instant] = []
+        await model.startPages { pane in
+            starts.append(pane.service)
+            times.append(.now)
+            pane.start(at: nil)
+            if pane.service == .grok { pane.view?.setFrameSize(CGSize(width: 1100, height: 650)) }
+            pane.view?.loadHTMLString("<title>Ready</title><textarea>draft</textarea>", baseURL: pane.service.home)
+        }
+        #expect(starts == AIService.allCases)
+        for (a, b) in zip(times, times.dropFirst()) { #expect(a.duration(to: b) >= .seconds(1)) }
+        #expect(model.visible == [.grok] && model.selected == .grok)
+        try await wait { starts.allSatisfy { model.session($0).view?.title == "Ready" } }
+        let host = BrowserSurface.Host(frame: CGRect(x: 0, y: 0, width: 1100, height: 650))
+        for site in starts.dropFirst() {
+            let web = try #require(model.session(site).view)
+            #expect(web.isHidden && web.window == nil && web.frame.size == host.bounds.size)
+            model.select(site)
+            host.show(model.active.view, service: site, animate: false)
+            #expect(model.active.view === web && !web.isHidden)
+            #expect(try await web.evaluateJavaScript("document.querySelector('textarea').value") as? String == "draft")
+        }
+        await model.startPages { _ in Issue.record("Repeated startup loaded an existing page") }
+    }
+
+    @Test func startupPrioritizesSplitsAndSkipsManualSelections() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        model.add(.claude)
+        var starts: [AIService] = []
+        let queue = Task {
+            await model.startPages { pane in
+                starts.append(pane.service)
+                pane.start(at: nil)
+            }
+        }
+        defer { queue.cancel() }
+        try await wait { starts.count >= 2 }
+        #expect(starts == [.claude, .grok])
+        model.select(.chatGPT)
+        model.active.start(at: nil)
+        let manual = try #require(model.active.view)
+        await queue.value
+        #expect(starts == [.claude, .grok, .gemini])
+        #expect(model.active.view === manual && !manual.isHidden)
+        model.session(.gemini).shutDown()
+        let cancelled = Task { await model.startPages { $0.start(at: nil) } }
+        await Task.yield()
+        cancelled.cancel()
+        await cancelled.value
+        #expect(model.session(.gemini).view == nil)
+    }
+
+    @Test func clearingInvalidatesStartupQueue() async throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        let queue = Task { await model.startPages { $0.start(at: nil) } }
+        defer { queue.cancel() }
+        try await wait { model.active.view != nil }
+        model.active.beginClearing()
+        await model.active.removeWebsiteData()
+        model.active.start(at: nil)
+        await queue.value
+        #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
+    }
+
+    @Test func foregroundLoadsOnlyVisiblePagesOnce() async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -1180,23 +1261,23 @@ extension WorkspaceTests {
             starts.append(pane.service)
             pane.start(at: nil)
         }
-        let cancelled = Task { model.startPages(load: load) }
+        let cancelled = Task { model.startVisiblePages(load: load) }
         cancelled.cancel()
         await cancelled.value
         #expect(starts.isEmpty)
-        model.startPages(load: load)
+        model.startVisiblePages(load: load)
         #expect(starts == [.grok])
         #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
         let original = try #require(model.active.view)
         model.select(.chatGPT)
-        model.startPages(load: load)
+        model.startVisiblePages(load: load)
         model.select(.grok)
-        model.startPages(load: load)
+        model.startVisiblePages(load: load)
         #expect(starts == [.grok, .chatGPT])
         #expect(model.active.view === original)
         model.showAll()
-        model.startPages(load: load)
-        model.startPages(load: load)
+        model.startVisiblePages(load: load)
+        model.startVisiblePages(load: load)
         #expect(starts == AIService.allCases)
     }
 
@@ -1216,11 +1297,11 @@ extension WorkspaceTests {
                 starts.append(pane.service)
                 pane.start(at: nil)
             }
-            model.startPages(load: load)
+            model.startVisiblePages(load: load)
             #expect(starts == (expanded ? [.claude] : [.claude, .grok]))
             let original = try #require(model.active.view)
             if expanded { model.toggleExpand(.claude) }
-            model.startPages(load: load)
+            model.startVisiblePages(load: load)
             #expect(starts == [.claude, .grok])
             #expect(model.active.view === original)
             #expect(model.session(.chatGPT).view == nil && model.session(.gemini).view == nil)
@@ -1236,7 +1317,7 @@ extension WorkspaceTests {
         defer { for site in AIService.allCases { model.session(site).shutDown() } }
         let host = BrowserSurface.Host(frame: CGRect(x: 0, y: 0, width: 1100, height: 650))
         model.add(.claude)
-        model.startPages { pane in
+        model.startVisiblePages { pane in
             pane.start(at: nil)
             pane.view?.loadHTMLString("<title>Ready</title><textarea></textarea>", baseURL: pane.service.home)
         }
@@ -1271,7 +1352,7 @@ extension WorkspaceTests {
         let model = WorkspaceModel(defaults: defaults, temporary: true, suspensionDelay: .milliseconds(150))
         defer { for site in AIService.allCases { model.session(site).shutDown() } }
         model.showAll()
-        model.startPages { $0.start(at: nil) }
+        await model.startPages { $0.start(at: nil) }
         for site in AIService.allCases { model.activate(site) }
         model.toggleExpand(.claude)
         model.toggleExpand(.claude)

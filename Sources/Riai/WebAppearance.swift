@@ -88,6 +88,7 @@ enum WebAppearance {
             \#(fileDrop(for: service))
             \#(service == .grok ? grokComposition : "")
             \#(service == .gemini ? geminiAppPromotion : "")
+            \#(service == .chatGPT ? chatComposerStyle : "")
             document.addEventListener('DOMContentLoaded', installStyle, {once:true, signal});
             addEventListener('pageshow', installStyle, {signal});
             document.addEventListener('visibilitychange', () => {
@@ -1163,6 +1164,55 @@ enum WebAppearance {
     const guestRail = disabled && document.querySelector(
         'aside#ds-sidebar:has([data-mobile-auth-entry-point="sidebar_bottom_unit"]):has(button[aria-controls~="ds-sidebar"]:disabled)'
     );
+    """#
+
+    // WebKit can invalidate the entire thread on a composer <br> or SVG
+    // replacement when this single selector is wrapped in :is(). Unwrapping
+    // preserves specificity, cascade order and the preview's live :empty test.
+    private static let chatComposerStyle = #"""
+    const preview = '#pending-home-preview:not(:empty)';
+    const group = 'home-composer-layout';
+    const target = CSS.escape('group-has-[' + preview + ']/' + group + ':invisible');
+    const selector = ':where(.' + CSS.escape('group/' + group) + '):has(' + preview + ') .' + target;
+    const wrapped = ':is(' + selector + ')';
+    const optimizeSheet = sheet => {
+        if (!sheet || (sheet.href && new URL(sheet.href).origin !== location.origin)) return false;
+        let rules;
+        try { rules = sheet.cssRules; } catch { return false; }
+        for (const layer of rules) {
+            if (layer.name !== 'utilities' || !layer.cssRules) continue;
+            // Group variants are near the end of the utilities layer. Avoid
+            // materializing thousands of earlier CSS rules and selector strings.
+            const entries = layer.cssRules;
+            for (let i = entries.length - 1; i >= 0; i--) {
+                const rule = entries[i];
+                if (rule.selectorText !== wrapped) continue;
+                rule.selectorText = selector;
+                signal.addEventListener('abort', () => {
+                    if (rule.selectorText === selector) rule.selectorText = wrapped;
+                }, {once:true});
+                return true;
+            }
+        }
+        return false;
+    };
+    const optimizeComposer = () => {
+        for (const sheet of document.styleSheets) {
+            if (optimizeSheet(sheet)) return;
+        }
+        // The chat bundle can load after the landing page. Inspect only new
+        // stylesheets, never editor mutations, input events or reply text.
+        const head = document.head;
+        const onLoad = event => {
+            if (event.target instanceof HTMLLinkElement && optimizeSheet(event.target.sheet)) {
+                head.removeEventListener('load', onLoad, true);
+            }
+        };
+        head?.addEventListener('load', onLoad, {capture:true, signal});
+    };
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', optimizeComposer, {once:true, signal});
+    } else optimizeComposer();
     """#
 
     private static let chatTitleStyle = #"""

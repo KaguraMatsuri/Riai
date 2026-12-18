@@ -2090,6 +2090,103 @@ extension WorkspaceTests {
         try await wait { web.title == "Home" }
     }
 
+    @Test func chatGPTComposerEditsAndReplyUpdatesStayLocal() async throws {
+        _ = NSApplication.shared
+        let css = ##"""
+            @layer utilities {
+                :is(:where(.group\/home-composer-layout):has(#pending-home-preview:not(:empty)) .group-has-\[\#pending-home-preview\:not\(\:empty\)\]\/home-composer-layout\:invisible) { visibility: hidden }
+                :is(.keep, .other) { color: green }
+            }
+            """##
+        for (glass, late) in [(true, false), (false, false), (true, true)] {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let script = WebAppearance.install(for: .chatGPT, enabled: glass, accent: "#ff3388")
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                                    forMainFrameOnly: true, in: .defaultClient))
+            let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1080, height: 700), configuration: config)
+            web.loadHTMLString("""
+                \(late ? "" : "<style id=site>\(css)</style>")
+                <div class="group/home-composer-layout">
+                    <div id="pending-home-preview"></div>
+                    <span id="hint" class="group-has-[#pending-home-preview:not(:empty)]/home-composer-layout:invisible"></span>
+                </div>
+                <main><div id="history"></div><article id="reply"></article>
+                    <form><div id="prompt-textarea" contenteditable="true"><p><br></p></div></form>
+                </main><title>Ready</title>
+                """, baseURL: AIService.chatGPT.home)
+            try await wait { !web.isLoading && web.title == "Ready" }
+            if late {
+                _ = try await web.callAsyncJavaScript("""
+                    const url = URL.createObjectURL(new Blob([css], {type:'text/css'}));
+                    const link = document.createElement('link');
+                    link.id = 'site';
+                    link.rel = 'stylesheet';
+                    link.href = url;
+                    try {
+                        await new Promise((resolve, reject) => {
+                            link.onload = () => resolve();
+                            link.onerror = () => reject();
+                            document.head.append(link);
+                        });
+                    } finally { URL.revokeObjectURL(url); }
+                    """, arguments: ["css": css], in: nil, contentWorld: .page)
+            }
+            let result = try await web.evaluateJavaScript("""
+                (() => {
+                    const site = document.querySelector('#site').sheet.cssRules[0].cssRules;
+                    if (!site[0].selectorText.startsWith(':where(') || site[1].selectorText !== ':is(.keep, .other)') return [];
+                    const preview = document.querySelector('#pending-home-preview');
+                    const hidden = () => getComputedStyle(document.querySelector('#hint')).visibility === 'hidden';
+                    if (hidden()) return [];
+                    preview.textContent = 'x';
+                    if (!hidden()) return [];
+                    preview.replaceChildren();
+                    if (hidden()) return [];
+                    const editor = document.querySelector('#prompt-textarea');
+                    const reply = document.querySelector('#reply');
+                    const log = document.querySelector('#history');
+                    const block = '<article><pre>' + '<span>x</span>'.repeat(32) + '</pre></article>';
+                    editor.focus();
+                    getSelection().collapse(editor.firstChild, 0);
+                    let inputs = 0;
+                    editor.oninput = () => inputs++;
+                    const measure = () => {
+                        void log.offsetHeight;
+                        const times = [];
+                        for (let i = 0; i < 5; i++) {
+                            const t = performance.now();
+                            document.execCommand('insertText', false, '中');
+                            if (editor.textContent !== '中') return -1;
+                            document.execCommand('delete');
+                            if (editor.textContent !== '') return -1;
+                            reply.innerHTML = '<p><strong>' + i + '</strong></p>';
+                            void reply.offsetHeight;
+                            times.push(performance.now() - t);
+                        }
+                        return times.sort((a, b) => a - b)[2];
+                    };
+                    const short = measure();
+                    log.innerHTML = block.repeat(200);
+                    const long = measure();
+                    if (inputs !== 20 || reply.textContent !== '4' || document.activeElement !== editor) return [];
+                    return [short, long];
+                })()
+                """)
+            let medians = try #require(result as? [Double])
+            try #require(medians.count == 2 && medians.allSatisfy { $0 >= 0 })
+            #expect(medians[1] < max(20, medians[0] * 10))
+
+            _ = try await web.evaluateJavaScript("history.pushState({}, '', '/login')")
+            _ = try await web.callAsyncJavaScript(WebAppearance.remove(for: .chatGPT), arguments: [:],
+                                                   in: nil, contentWorld: .defaultClient)
+            let restored = try await web.evaluateJavaScript("""
+                document.querySelector('#site').sheet.cssRules[0].cssRules[0].selectorText.startsWith(':is(')
+                """)
+            #expect(restored as? Bool == true)
+        }
+    }
+
     @Test func chatGPTStreamingActionsStayLocalToTheReply() async throws {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()

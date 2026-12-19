@@ -1008,7 +1008,15 @@ extension WorkspaceTests {
         #expect(indicator.frame == frames[0])
         #expect(!buttons.contains { $0 === indicator })
         try await Task.sleep(for: .milliseconds(75))
+        let glassLayer = try #require(indicator.layer)
+        for button in buttons {
+            let foreground = try #require(button.layer)
+            #expect(foreground.zPosition > glassLayer.zPosition)
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0)
         strip.update(selected: .claude, enabled: true, reduceMotion: false, reduceTransparency: false)
+        CATransaction.commit()
         try await wait(for: 1) {
             guard let x = indicator.layer?.presentation()?.frame.minX else { return false }
             return x > frames[0].minX && x < frames[3].minX
@@ -1026,27 +1034,37 @@ extension WorkspaceTests {
         #expect(strip.hitTest(NSPoint(x: frames[1].midX, y: frames[1].midY)) === buttons[1])
         // Native glass samples the window appearance. Check the composited
         // label against its own background in both system appearances.
-        for dark in [false, true] {
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            try await Task.sleep(for: .milliseconds(100))
-            let bitmap = try #require(strip.bitmapImageRepForCachingDisplay(in: strip.bounds))
-            strip.cacheDisplay(in: strip.bounds, to: bitmap)
-            let scale = CGFloat(bitmap.pixelsWide) / strip.bounds.width
-            let rect = frames[1]
-            let sample = try #require(bitmap.colorAt(x: Int((rect.minX + 6) * scale),
-                                                     y: Int(rect.midY * scale))?.usingColorSpace(.sRGB))
-            let text = rect.insetBy(dx: 9, dy: 7)
-            var contrastingPixels = 0
-            for y in Int(text.minY * scale)..<Int(text.maxY * scale) {
-                for x in Int(text.minX * scale)..<Int(text.maxX * scale) {
-                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                    let background = sample.alphaComponent * sample.brightnessComponent +
-                        (1 - sample.alphaComponent) * (dark ? 0 : 1)
-                    let delta = (pixel.brightnessComponent - background) * (dark ? 1 : -1)
-                    if pixel.alphaComponent > 0.8 && delta > 0.45 { contrastingPixels += 1 }
-                }
+        for (index, service) in AIService.allCases.enumerated() {
+            strip.update(selected: service, enabled: true, reduceMotion: false, reduceTransparency: false)
+            // An offscreen panel can retain completed CA keys. Check the rendered edges.
+            try await wait(for: 1) {
+                guard let frame = glassLayer.presentation()?.frame else { return false }
+                return abs(frame.minX - frames[index].minX) < 0.5 && abs(frame.maxX - frames[index].maxX) < 0.5
             }
-            #expect(contrastingPixels > 20)
+            buttons[index].highlight(service == .gemini)
+            defer { buttons[index].highlight(false) }
+            for dark in [false, true] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                try await Task.sleep(for: .milliseconds(100))
+                let bitmap = try #require(strip.bitmapImageRepForCachingDisplay(in: strip.bounds))
+                strip.cacheDisplay(in: strip.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / strip.bounds.width
+                let rect = frames[index]
+                let sample = try #require(bitmap.colorAt(x: Int((rect.minX + 6) * scale),
+                                                         y: Int(rect.midY * scale))?.usingColorSpace(.sRGB))
+                let text = rect.insetBy(dx: 9, dy: 7)
+                var contrastingPixels = 0
+                for y in Int(text.minY * scale)..<Int(text.maxY * scale) {
+                    for x in Int(text.minX * scale)..<Int(text.maxX * scale) {
+                        guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        let background = sample.alphaComponent * sample.brightnessComponent +
+                            (1 - sample.alphaComponent) * (dark ? 0 : 1)
+                        let delta = (pixel.brightnessComponent - background) * (dark ? 1 : -1)
+                        if pixel.alphaComponent > 0.8 && delta > 0.45 { contrastingPixels += 1 }
+                    }
+                }
+                #expect(contrastingPixels > 20)
+            }
         }
         strip.update(selected: .gemini, enabled: true, reduceMotion: true, reduceTransparency: true)
         #expect(indicator.frame == frames[2])

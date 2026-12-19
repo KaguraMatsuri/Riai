@@ -108,10 +108,12 @@ struct ServiceSwitcher: NSViewRepresentable {
                 button.imageHugsTitle = true
                 button.setAccessibilityLabel(service.rawValue)
                 button.toolTip = service.rawValue + "  ⌘" + String(buttons.count + 1)
-                button.setButtonType(.momentaryChange)
+                // Never swap to an empty alternate title/image while highlighted.
+                button.setButtonType(.momentaryLight)
                 button.wantsLayer = true
                 button.tag = buttons.count
                 addSubview(button)
+                button.layer?.zPosition = 1
                 buttons.append(button)
             }
             arrangeButtons()
@@ -235,6 +237,7 @@ struct ServiceSwitcher: NSViewRepresentable {
                layer.animation(forKey: "dragPreview") != nil { return }
             previewTransform = transform
             let drag = CABasicAnimation(keyPath: "transform")
+            drag.duration = Self.slideDuration
             drag.speed = 0
             drag.fromValue = transform
             stopMovement()
@@ -303,6 +306,10 @@ struct ServiceSwitcher: NSViewRepresentable {
             place(over: buttons[index].frame, animate: animate)
         }
 
+        // SwiftUI can install a zero-duration transaction during toolbar updates.
+        // Keep the explicit Core Animation timeline independent of that transaction.
+        private static let slideDuration: CFTimeInterval = 0.25
+
         private func stopMovement() {
             indicator.layer?.removeAnimation(forKey: "position")
             indicator.layer?.removeAnimation(forKey: "bounds")
@@ -329,11 +336,15 @@ struct ServiceSwitcher: NSViewRepresentable {
                                    y: visible.minY + layer.anchorPoint.y * visible.height)
             if position != layer.position {
                 let slide = CABasicAnimation(keyPath: "position")
+                slide.duration = Self.slideDuration
                 slide.fromValue = position
+                slide.toValue = layer.position
                 layer.add(slide, forKey: "position")
             }
             if visible.size != layer.bounds.size {
                 let resize = CABasicAnimation(keyPath: "bounds")
+                resize.duration = Self.slideDuration
+                resize.toValue = layer.bounds
                 resize.fromValue = CGRect(origin: layer.bounds.origin, size: visible.size)
                 layer.add(resize, forKey: "bounds")
             }

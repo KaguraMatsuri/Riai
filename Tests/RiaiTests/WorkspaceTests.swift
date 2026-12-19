@@ -970,7 +970,8 @@ extension WorkspaceTests {
             }
             print("Pane expand", expand, "widths sampled", widths.count)
             #expect(pane.view === web && web.window === window)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+               window.isVisible, window.alphaValue > 0.01 {
                 #expect(widths.contains { $0 > normal.width && $0 < host.bounds.width })
             }
         }

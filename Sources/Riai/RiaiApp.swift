@@ -178,6 +178,12 @@ struct Workspace: View {
             if model.visible.count == 1 && session.title != session.service.rawValue {
                 ToolbarItem(id: TitleBarDoubleClick.titleItemID, placement: .primaryAction) {
                     PageTitle(session: session, fit: fit)
+                        // Toolbar items are retained while the window crosses
+                        // the compact breakpoint. Recreate only the title
+                        // capsule when its measured width changes so AppKit
+                        // recalculates the glass bounds without rebuilding the
+                        // WebKit surface.
+                        .id(fit.titleWidth)
                         .glassEffect(.regular, in: Capsule())
                 }
                 .sharedBackgroundVisibility(.hidden)
@@ -417,7 +423,8 @@ struct BrowserSurface: NSViewRepresentable {
             pageAnimationTimer = nil
             pageAnimationTarget = nil
             guard animated, !reduceMotion, !inLiveResize, !draggingDivider,
-                  hasFittedPage, window != nil, !active.frame.isEmpty else {
+                  hasFittedPage, let window, window.isVisible, !window.isMiniaturized,
+                  window.alphaValue > 0.01, !active.frame.isEmpty else {
                 active.frame = target
                 hasFittedPage = true
                 return

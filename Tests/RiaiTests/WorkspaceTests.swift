@@ -1021,7 +1021,10 @@ extension WorkspaceTests {
             guard let x = indicator.layer?.presentation()?.frame.minX else { return false }
             return x > frames[0].minX && x < frames[3].minX
         }
-        #expect(indicator is NSGlassEffectView)
+        let container = try #require(indicator as? NSGlassEffectContainerView)
+        let glass = try #require(container.contentView as? NSGlassEffectView)
+        #expect(buttons.allSatisfy { $0.superview === strip })
+        #expect(glass.frame == container.bounds)
         #expect(indicator.layer?.animation(forKey: "position") is CABasicAnimation)
         #expect(indicator.layer?.animation(forKey: "bounds") is CABasicAnimation)
         // Reverse before the first transition finishes.
@@ -1068,7 +1071,7 @@ extension WorkspaceTests {
         }
         strip.update(selected: .gemini, enabled: true, reduceMotion: true, reduceTransparency: true)
         #expect(indicator.frame == frames[2])
-        #expect((indicator as? NSGlassEffectView)?.tintColor == .controlBackgroundColor)
+        #expect(glass.tintColor == .controlBackgroundColor)
         #expect(indicator.layer?.animationKeys()?.isEmpty ?? true)
     }
 }

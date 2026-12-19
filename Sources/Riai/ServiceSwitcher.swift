@@ -78,7 +78,8 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         private var compact = false
         private var preview: Int?
-        private let indicator = NSGlassEffectView()
+        private let indicator = NSGlassEffectContainerView()
+        private let glass = NSGlassEffectView()
         private var buttons: [NSButton] = []
         private var selected: AIService?
         private var usesSolidFill: Bool?
@@ -92,7 +93,11 @@ struct ServiceSwitcher: NSViewRepresentable {
             wantsLayer = true
             indicator.wantsLayer = true
             indicator.setAccessibilityElement(false)
-            indicator.cornerRadius = Self.height / 2
+            // Isolate backdrop sampling from the toolbar material. Animate the
+            // container so WindowServer moves the glass and its mask together.
+            glass.cornerRadius = Self.height / 2
+            glass.setAccessibilityElement(false)
+            indicator.contentView = glass
             addSubview(indicator)
 
             NotificationCenter.default.addObserver(self, selector: #selector(cancelPress),
@@ -289,7 +294,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             }
             if usesSolidFill != reduceTransparency {
                 usesSolidFill = reduceTransparency
-                indicator.tintColor = reduceTransparency ? .controlBackgroundColor : nil
+                glass.tintColor = reduceTransparency ? .controlBackgroundColor : nil
             }
             for button in buttons where button.isEnabled != enabled { button.isEnabled = enabled }
             if selected != service { move(to: service, index: index) }
@@ -329,7 +334,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             layer.removeAnimation(forKey: "dragPreview")
             stopMovement()
             indicator.frame = rect
-            if indicator.cornerRadius != rect.height / 2 { indicator.cornerRadius = rect.height / 2 }
+            if glass.cornerRadius != rect.height / 2 { glass.cornerRadius = rect.height / 2 }
             guard moving else { return }
 
             let position = CGPoint(x: visible.minX + layer.anchorPoint.x * visible.width,

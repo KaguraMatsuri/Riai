@@ -391,6 +391,16 @@ struct BrowserSurface: NSViewRepresentable {
         private let pageAnimationDuration = 0.25
 
         override var isFlipped: Bool { true }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                pageAnimationTimer?.invalidate()
+                pageAnimationTimer = nil
+                pageAnimationTarget = nil
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
         var draggingDivider = false {
             didSet { if oldValue && !draggingDivider { fitPage(animated: false) } }
         }

@@ -6,10 +6,10 @@ struct ServiceSwitcher: NSViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    func makeNSView(context: Context) -> Strip { Strip() }
+    func makeNSView(context: Context) -> Strip { Strip(services: model.availableServices) }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Strip, context: Context) -> CGSize? {
-        Strip.size(compact: compact)
+        Strip.size(compact: compact, services: model.availableServices)
     }
 
     func updateNSView(_ strip: Strip, context: Context) {
@@ -18,7 +18,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         }
         strip.update(selected: model.selected, enabled: !model.clearing,
                      reduceMotion: reduceMotion, reduceTransparency: reduceTransparency,
-                     compact: compact)
+                     compact: compact, services: model.availableServices)
     }
 
     // Use AppKit's mouse capture. Only the final release changes the workspace.
@@ -45,27 +45,26 @@ struct ServiceSwitcher: NSViewRepresentable {
         private static let height: CGFloat = 28
         private static let gap: CGFloat = 2
         private static let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        private static let widths = AIService.allCases.map {
-            ceil(($0.rawValue as NSString).size(withAttributes: [.font: font]).width) + 46
+        private static func width(for service: AIService, compact: Bool) -> CGFloat {
+            compact ? 44 : ceil((service.rawValue as NSString).size(withAttributes: [.font: font]).width) + 46
         }
 
         // Load the four bundled vector templates once. No site has to load
         // before the picker can draw. SwiftPM and the packaged app differ.
-        private static let marks: [NSImage?] = {
+        private static let marks: [AIService: NSImage] = {
             let bundle = Bundle.main.url(forResource: "grok", withExtension: "svg") == nil
                 ? Bundle.module : Bundle.main
-            return AIService.allCases.map { service in
+            return Dictionary(uniqueKeysWithValues: AIService.allCases.compactMap { service in
                 let name = service == .chatGPT ? "openai" : service.rawValue.lowercased()
                 guard let url = bundle.url(forResource: name, withExtension: "svg"),
                       let image = NSImage(contentsOf: url) else { return nil }
                 image.size = NSSize(width: 16, height: 16)
                 image.isTemplate = true
-                return image
-            }
+                return (service, image)
+            })
         }()
 
-        private static let inlineMarks: [NSImage?] = marks.map { source in
-            guard let source else { return nil }
+        private static let inlineMarks: [AIService: NSImage] = Dictionary(uniqueKeysWithValues: marks.compactMap { service, source in
             // Keep the icon optically separate from the label without adding
             // spaces to its spoken title or changing its compact centering.
             let image = NSImage(size: NSSize(width: 19, height: 16), flipped: false) { _ in
@@ -73,9 +72,10 @@ struct ServiceSwitcher: NSViewRepresentable {
                 return true
             }
             image.isTemplate = true
-            return image
-        }
+            return (service, image)
+        })
 
+        private var services: [AIService]
         private var compact = false
         private var preview: Int?
         private let indicator = NSGlassEffectContainerView()
@@ -88,7 +88,8 @@ struct ServiceSwitcher: NSViewRepresentable {
         private var escapeMonitor: Any?
         var onSelect: ((AIService) -> Void)?
 
-        init() {
+        init(services: [AIService] = AIService.defaultCases) {
+            self.services = services.isEmpty ? AIService.defaultCases : services
             super.init(frame: .zero)
             wantsLayer = true
             indicator.wantsLayer = true
@@ -105,43 +106,68 @@ struct ServiceSwitcher: NSViewRepresentable {
             NotificationCenter.default.addObserver(self, selector: #selector(refreshColors),
                 name: NSColor.systemColorsDidChangeNotification, object: nil)
 
-            for service in AIService.allCases {
-                let button = TabButton(title: service.rawValue, target: self, action: #selector(choose(_:)))
-                button.isBordered = false
-                button.font = Self.font
-                button.imageScaling = .scaleNone
-                button.imageHugsTitle = true
-                button.setAccessibilityLabel(service.rawValue)
-                button.toolTip = service.rawValue + "  ⌘" + String(buttons.count + 1)
-                // Never swap to an empty alternate title/image while highlighted.
-                button.setButtonType(.momentaryLight)
-                button.wantsLayer = true
-                button.tag = buttons.count
-                addSubview(button)
-                button.layer?.zPosition = 1
-                buttons.append(button)
-            }
+            rebuildButtons()
             arrangeButtons()
         }
 
         required init?(coder: NSCoder) { nil }
 
-        private static func width(at index: Int, compact: Bool) -> CGFloat {
-            compact ? 44 : widths[index]
-        }
-
-        static func size(compact: Bool) -> NSSize {
-            let width = widths.indices.reduce(CGFloat(0)) { $0 + Self.width(at: $1, compact: compact) + gap }
+        static func size(compact: Bool, services: [AIService] = AIService.defaultCases) -> NSSize {
+            let list = services.isEmpty ? AIService.defaultCases : services
+            let width = list.reduce(CGFloat(0)) { $0 + Self.width(for: $1, compact: compact) + gap }
             return NSSize(width: width - gap + 8, height: height + 6)
         }
 
-        override var intrinsicContentSize: NSSize { Self.size(compact: compact) }
+        override var intrinsicContentSize: NSSize { Self.size(compact: compact, services: services) }
+
+        private func makeButton(for service: AIService, index: Int) -> NSButton {
+            let button = TabButton(title: service.rawValue, target: self, action: #selector(choose(_:)))
+            button.isBordered = false
+            button.font = Self.font
+            button.imageScaling = .scaleNone
+            button.imageHugsTitle = true
+            button.setAccessibilityLabel(service.rawValue)
+            button.toolTip = service.rawValue + "  ⌘" + String(index + 1)
+            // Never swap to an empty alternate title/image while highlighted.
+            button.setButtonType(.momentaryLight)
+            button.wantsLayer = true
+            button.tag = index
+            button.layer?.zPosition = 1
+            return button
+        }
+
+        private func rebuildButtons() {
+            for button in buttons { button.removeFromSuperview() }
+            buttons = services.enumerated().map { index, service in
+                let button = makeButton(for: service, index: index)
+                addSubview(button)
+                return button
+            }
+        }
+
+        private func syncServices(_ next: [AIService]) {
+            let normalized = next.isEmpty ? AIService.defaultCases : next
+            guard normalized != services else { return }
+            let oldSelected = selected
+            services = normalized
+            rebuildButtons()
+            arrangeButtons()
+            selected = oldSelected.flatMap { services.contains($0) ? $0 : nil }
+            if let selected, let index = services.firstIndex(of: selected) {
+                showSelection(index, force: true)
+                place(over: buttons[index].frame, animate: false)
+            } else {
+                preview = nil
+                stopMovement()
+            }
+        }
 
         private func arrangeButtons() {
             var x: CGFloat = 4
             for button in buttons {
-                let width = Self.width(at: button.tag, compact: compact)
-                button.image = compact ? Self.marks[button.tag] : Self.inlineMarks[button.tag]
+                let service = services[button.tag]
+                let width = Self.width(for: service, compact: compact)
+                button.image = compact ? Self.marks[service] : Self.inlineMarks[service]
                 button.frame = NSRect(x: x, y: 3, width: width, height: Self.height)
                 x += width + Self.gap
             }
@@ -157,7 +183,7 @@ struct ServiceSwitcher: NSViewRepresentable {
                 for button in buttons {
                     if !force, let previous, button.tag != previous, button.tag != index { continue }
                     let active = button.tag == index
-                    let service = AIService.allCases[button.tag]
+                    let service = services[button.tag]
                     let name = compact && button.image != nil ? "" : service.rawValue
                     let foreground = NSColor.labelColor.withAlphaComponent(active ? 1 : 0.75)
                     button.contentTintColor = active ? .controlAccentColor : foreground
@@ -184,7 +210,8 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         @objc private func choose(_ sender: NSButton) {
             guard sender.isEnabled else { return }
-            let next = AIService.allCases[sender.tag]
+            guard sender.tag < services.count else { return }
+            let next = services[sender.tag]
             let wasTracking = endTracking()
             if selected != next || wasTracking { move(to: next, index: sender.tag) }
             onSelect?(next)
@@ -250,6 +277,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             previewTransform = transform
             let drag = CABasicAnimation(keyPath: "transform")
             drag.duration = Self.slideDuration
+            drag.timingFunction = CAMediaTimingFunction(name: .easeOut)
             drag.speed = 0
             drag.fromValue = transform
             layer.add(drag, forKey: "dragPreview")
@@ -266,7 +294,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         }
 
         @objc private func cancelPress() {
-            guard endTracking(), let selected, let index = AIService.allCases.firstIndex(of: selected) else { return }
+            guard endTracking(), let selected, let index = services.firstIndex(of: selected) else { return }
             showSelection(index)
             place(over: buttons[index].frame, animate: true)
         }
@@ -285,8 +313,10 @@ struct ServiceSwitcher: NSViewRepresentable {
             if let preview { showSelection(preview, force: true) }
         }
 
-        func update(selected service: AIService, enabled: Bool, reduceMotion: Bool, reduceTransparency: Bool, compact: Bool = false) {
-            guard let index = AIService.allCases.firstIndex(of: service) else { return }
+        func update(selected service: AIService, enabled: Bool, reduceMotion: Bool, reduceTransparency: Bool,
+                    compact: Bool = false, services nextServices: [AIService] = AIService.defaultCases) {
+            syncServices(nextServices)
+            guard let index = services.firstIndex(of: service) else { return }
             if reduceMotion && !self.reduceMotion {
                 stopMovement()
             }
@@ -308,7 +338,7 @@ struct ServiceSwitcher: NSViewRepresentable {
 
         private func move(to service: AIService, index: Int) {
             let animate = selected != nil
-            let previous = selected.flatMap { AIService.allCases.firstIndex(of: $0) }
+            let previous = selected.flatMap { services.firstIndex(of: $0) }
             selected = service
             showSelection(index)
             for button in buttons where previous == nil || button.tag == previous || button.tag == index {
@@ -332,6 +362,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             let slide = CABasicAnimation(keyPath: "position")
             slide.isAdditive = true
             slide.duration = Self.slideDuration
+            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
             slide.fromValue = offset
             slide.toValue = CGPoint.zero
             layer.add(slide, forKey: key)
@@ -356,8 +387,11 @@ struct ServiceSwitcher: NSViewRepresentable {
             let travel = center - rect.midX
             layer.removeAnimation(forKey: "dragPreview")
             stopMovement(keepingSlide: continuing)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             indicator.frame = rect
             if glass.cornerRadius != rect.height / 2 { glass.cornerRadius = rect.height / 2 }
+            CATransaction.commit()
             guard moving else { return }
 
             if !continuing {
@@ -371,6 +405,7 @@ struct ServiceSwitcher: NSViewRepresentable {
             if visible.size != layer.bounds.size {
                 let resize = CABasicAnimation(keyPath: "bounds")
                 resize.duration = Self.slideDuration
+                resize.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 resize.toValue = layer.bounds
                 resize.fromValue = CGRect(origin: layer.bounds.origin, size: visible.size)
                 layer.add(resize, forKey: "bounds")

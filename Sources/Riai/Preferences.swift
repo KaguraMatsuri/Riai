@@ -31,6 +31,22 @@ struct Preferences: View {
             Section {
                 Toggle(language.text(.useGlass), isOn: $model.usesGlassStyle)
             } header: { Text(language.text(.webAppearance)) }
+            Section {
+                Toggle(AIService.lumo.rawValue, isOn: Binding(
+                    get: { model.isEnabled(.lumo) },
+                    set: { model.setEnabled(.lumo, $0) }
+                ))
+                List {
+                    ForEach(model.serviceOrder) { service in
+                        Text(service.rawValue)
+                    }
+                    .onMove { offsets, destination in
+                        model.moveService(from: offsets, to: destination)
+                    }
+                }
+                .listStyle(.inset)
+                .frame(height: 180)
+            }
             Section(language.text(.workspace)) {
                 Button(language.text(.resetWorkspace)) { model.resetWorkspace() }
                 Button(language.text(.resetSettings)) { model.resetSettings() }
@@ -52,7 +68,7 @@ struct Preferences: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 620)
+        .frame(width: 500, height: 800)
         .alert(language.text(.confirmReset), isPresented: $confirmReset) {
             Button(language.text(.cancel), role: .cancel) {}
             Button(language.text(.clear), role: .destructive) { Task { await model.clearData() } }

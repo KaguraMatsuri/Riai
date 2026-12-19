@@ -13,11 +13,15 @@ final class WorkspaceModel {
 
         var valid: Bool {
             order.contains(selected) && Set(order).count == order.count &&
-                (!expanded || order.count > 1) && (0...1).contains(split.x) && (0...1).contains(split.y)
+                order.count <= 4 && (!expanded || order.count > 1) &&
+                (0...1).contains(split.x) && (0...1).contains(split.y)
         }
     }
 
-    private static let layoutKey = "workspaceLayout.v1"
+    nonisolated private static let layoutKey = "workspaceLayout.v1"
+    nonisolated private static let serviceOrderKey = "serviceOrder.v1"
+    nonisolated private static let enabledServicesKey = "enabledServices.v1"
+    private static let maxPaneCount = 4
     // One FIFO for all workspace instances. No work here waits on the UI.
     private static let layoutWrites: DispatchQueue = {
         let queue = DispatchQueue(label: "Riai.layout", qos: .utility)
@@ -29,6 +33,8 @@ final class WorkspaceModel {
     private let sessions: [AIService: BrowserSession]
     private let suspensionDelay: Duration
     private var layout: Layout
+    private(set) var serviceOrder: [AIService]
+    private var enabledServiceSet: Set<AIService>
     var order: [AIService] { layout.order }
     var selected: AIService { layout.selected }
     var expanded: Bool { layout.expanded }
@@ -42,6 +48,8 @@ final class WorkspaceModel {
         set { edit { $0.split = newValue } }
     }
     var visible: [AIService] { expanded ? [selected] : order }
+    var availableServices: [AIService] { serviceOrder.filter(enabledServiceSet.contains) }
+    func isEnabled(_ service: AIService) -> Bool { enabledServiceSet.contains(service) }
     var active: BrowserSession { session(selected) }
     var library: Library { active.library }
     var language: AppLanguage { active.language }
@@ -60,12 +68,24 @@ final class WorkspaceModel {
         self.defaults = defaults
         self.suspensionDelay = suspensionDelay
         Self.layoutWrites.sync {}
+        var restoredLayout: Layout
         if let data = defaults.data(forKey: Self.layoutKey),
            let saved = try? PropertyListDecoder().decode(Layout.self, from: data), saved.valid {
-            layout = saved
+            restoredLayout = saved
         } else {
-            layout = Layout()
+            restoredLayout = Layout()
         }
+        let savedOrder = defaults.array(forKey: Self.serviceOrderKey) as? [String] ?? []
+        let decodedOrder = savedOrder.compactMap(AIService.init(rawValue:))
+        serviceOrder = Self.normalizedOrder(decodedOrder)
+        let savedEnabled = (defaults.array(forKey: Self.enabledServicesKey) as? [String])?.compactMap(AIService.init(rawValue:))
+        let enabled = Set(savedEnabled ?? AIService.defaultCases).intersection(AIService.allCases)
+        let enabledServices = enabled.union([.grok])
+        enabledServiceSet = enabledServices
+        restoredLayout.order = restoredLayout.order.filter { enabledServices.contains($0) }
+        if restoredLayout.order.isEmpty { restoredLayout.order = [.grok] }
+        if !restoredLayout.order.contains(restoredLayout.selected) { restoredLayout.selected = restoredLayout.order[0] }
+        layout = restoredLayout
         let library = Library(defaults: defaults)
         sessions = Dictionary(uniqueKeysWithValues: AIService.allCases.map { service in
             let pane = BrowserSession(service: service, dataStore: temporary ? .nonPersistent() : nil,
@@ -92,7 +112,7 @@ final class WorkspaceModel {
         let first = active
         guard let initialView = first.view else { return }
 
-        for service in AIService.allCases where session(service).view == nil {
+        for service in availableServices where session(service).view == nil {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             // Clearing data can finish before the sleep ends. Never resume
             // a previous profile's queue after the original view is replaced.
@@ -131,7 +151,7 @@ final class WorkspaceModel {
         guard let front = session(service).view else { return }
         let size = front.bounds.size
         guard size.width > 0, size.height > 0 else { return }
-        for other in AIService.allCases where other != service {
+        for other in availableServices where other != service {
             guard expanded, !clearing, selected == service, active.view === front,
                   front.window != nil, !front.inLiveResize, front.bounds.size == size else { return }
             guard let page = session(other).view, page.window == nil, !page.isHidden, !page.isLoading,
@@ -173,6 +193,7 @@ final class WorkspaceModel {
     }
 
     func add(_ service: AIService) {
+        guard availableServices.contains(service), layout.order.count < Self.maxPaneCount else { return }
         edit {
             if !$0.order.contains(service) { $0.order.append(service) }
             $0.expanded = false
@@ -183,9 +204,56 @@ final class WorkspaceModel {
 
     func showAll() {
         edit { next in
-            next.order += AIService.allCases.filter { !next.order.contains($0) }
+            let remaining = availableServices.filter { !next.order.contains($0) }
+            next.order += remaining.prefix(max(0, Self.maxPaneCount - next.order.count))
             next.expanded = false
         }
+    }
+
+    func setEnabled(_ service: AIService, _ enabled: Bool) {
+        guard service != .grok, enabledServiceSet.contains(service) != enabled else { return }
+        if enabled {
+            enabledServiceSet.insert(service)
+        } else {
+            enabledServiceSet.remove(service)
+            if layout.order.contains(service) {
+                edit { next in
+                    next.order.removeAll { $0 == service }
+                    if next.selected == service { next.selected = next.order.first ?? .grok }
+                    next.expanded = false
+                }
+            }
+        }
+        persistServices()
+    }
+
+    func moveService(from offsets: IndexSet, to destination: Int) {
+        var next = serviceOrder
+        next.move(fromOffsets: offsets, toOffset: destination)
+        guard next != serviceOrder else { return }
+        serviceOrder = next
+        let ranking = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1, $0) })
+        edit { layout in
+            layout.order.sort { ranking[$0, default: .max] < ranking[$1, default: .max] }
+        }
+        persistServices()
+    }
+
+    private func persistServices() {
+        let order = serviceOrder.map(\.rawValue)
+        let enabled = AIService.allCases.filter(enabledServiceSet.contains).map(\.rawValue)
+        nonisolated(unsafe) let store = defaults
+        Self.layoutWrites.async { [order, enabled] in
+            store.set(order, forKey: Self.serviceOrderKey)
+            store.set(enabled, forKey: Self.enabledServicesKey)
+        }
+    }
+
+    private static func normalizedOrder(_ saved: [AIService]) -> [AIService] {
+        var result: [AIService] = []
+        for service in saved where !result.contains(service) { result.append(service) }
+        result += AIService.allCases.filter { !result.contains($0) }
+        return result
     }
 
     func toggleExpand(_ service: AIService) {
@@ -235,6 +303,9 @@ final class WorkspaceModel {
     func resetSettings() {
         guard !clearing else { return }
         resetWorkspace()
+        serviceOrder = AIService.allCases
+        enabledServiceSet = Set(AIService.defaultCases)
+        persistServices()
         languageSelection = .automatic
         usesGlassStyle = true
         defaults.removeObject(forKey: "hotKey")

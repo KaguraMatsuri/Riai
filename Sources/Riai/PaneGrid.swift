@@ -20,10 +20,10 @@ struct LayoutCommands: View {
                 }
             }
         }
-        if model.order.count < AIService.allCases.count {
+        if model.order.count < min(model.availableServices.count, 4) {
             if model.order.count > 1 { Divider() }
             Section(language.text(.addPane)) {
-                ForEach(AIService.allCases.filter { !model.order.contains($0) }) { service in
+                ForEach(model.availableServices.filter { !model.order.contains($0) }.prefix(max(0, 4 - model.order.count))) { service in
                     Button(service.rawValue, systemImage: "plus") { model.add(service) }
                 }
             }
@@ -85,14 +85,11 @@ struct PaneGrid: View {
     // After a zoom the full-size cell can host any service. Keep its SwiftUI
     // identity separate from the service currently displayed inside it.
     @ViewState private var expandedSlot: AIService?
-
     private struct Move {
         let service: AIService
         let offset: CGSize
         let location: CGPoint
     }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         let single = model.order.count == 1
         if single && expandedSlot == nil {
@@ -172,9 +169,6 @@ struct PaneGrid: View {
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .coordinateSpace(name: "panes")
             .clipped()
-            .animation(reduceMotion || single ? nil : .easeInOut, value: !single && model.expanded)
-            .animation(reduceMotion || single ? nil : .easeOut, value: single ? [] : model.order)
-            .animation(reduceMotion ? nil : .easeOut, value: !single && model.stacked)
         }
         .background(.bar)
     }
@@ -220,7 +214,7 @@ struct PaneGrid: View {
                 else { NSCursor.arrow.set() }
             }
             .onTapGesture(count: 2) {
-                if column { model.split.x = 0.5 } else { model.split.y = 0.5 }
+                    if column { model.split.x = 0.5 } else { model.split.y = 0.5 }
             }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("panes"))
                 .updating($resizing) { event, state, transaction in

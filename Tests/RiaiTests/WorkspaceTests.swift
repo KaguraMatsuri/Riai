@@ -78,8 +78,46 @@ extension WorkspaceTests {
         let stores = AIService.allCases.map { $0.websiteDataStore() }
         #expect(stores.first === WKWebsiteDataStore.default())
         #expect(stores.allSatisfy { $0.isPersistent })
-        #expect(Set(stores.compactMap(\.identifier)).count == 3)
+        #expect(Set(stores.compactMap(\.identifier)).count == 4)
         #expect(stores.map(\.identifier) == AIService.allCases.map { $0.websiteDataStore().identifier })
+    }
+
+    @Test func lumoIsOptInAndServiceOrderPersists() {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for service in AIService.allCases { model.session(service).shutDown() } }
+        #expect(!model.isEnabled(.lumo))
+        #expect(!model.availableServices.contains(.lumo))
+
+        model.setEnabled(.lumo, true)
+        #expect(model.availableServices.contains(.lumo))
+        model.moveService(from: IndexSet(integer: model.serviceOrder.firstIndex(of: .lumo)!), to: 0)
+
+        let restored = WorkspaceModel(defaults: defaults, temporary: true)
+        defer { for service in AIService.allCases { restored.session(service).shutDown() } }
+        #expect(restored.isEnabled(.lumo))
+        #expect(restored.serviceOrder.first == .lumo)
+        #expect(restored.availableServices.first == .lumo)
+        restored.setEnabled(.lumo, false)
+        #expect(!restored.availableServices.contains(.lumo))
+    }
+
+    @Test func serviceSwitcherRebuildsOnlyWhenTheEnabledSetChanges() {
+        _ = NSApplication.shared
+        let strip = ServiceSwitcher.Strip()
+        strip.update(selected: .grok, enabled: true, reduceMotion: true,
+                     reduceTransparency: false, services: AIService.defaultCases)
+        #expect(strip.subviews.compactMap { $0 as? NSButton }.count == AIService.defaultCases.count)
+        strip.update(selected: .lumo, enabled: true, reduceMotion: true,
+                     reduceTransparency: false, services: AIService.allCases)
+        let enabledTitles = strip.subviews.compactMap { ($0 as? NSButton)?.title }
+        #expect(enabledTitles == AIService.allCases.map(\.rawValue))
+        strip.update(selected: .grok, enabled: true, reduceMotion: true,
+                     reduceTransparency: false, services: AIService.defaultCases)
+        #expect(strip.subviews.compactMap { $0 as? NSButton }.count == AIService.defaultCases.count)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["RIAI_LIVE_TEST"] == "1"))
@@ -142,8 +180,8 @@ extension WorkspaceTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let library = Library(defaults: defaults)
-        let paths: [AIService: String] = [.grok: "c", .chatGPT: "c", .gemini: "app", .claude: "chat"]
-        for site in AIService.allCases {
+        let paths: [AIService: String] = [.grok: "c", .chatGPT: "c", .gemini: "app", .claude: "chat", .lumo: "lumo"]
+        for site in AIService.defaultCases {
             #expect(site.destination(site.home) == .web)
             #expect(site.destination(site.signIn) == .account)
             #expect(SidebarLink(site.signIn, "Sign in") == nil)
@@ -213,7 +251,7 @@ extension WorkspaceTests {
         let paths: [AIService: String] = [.grok: "c", .chatGPT: "c", .gemini: "app", .claude: "chat"]
         let sidebars: [AIService: String] = [.grok: "<aside id=app-sidebar></aside>", .chatGPT: "<aside id=ds-sidebar></aside>",
                                              .gemini: "<mat-sidenav></mat-sidenav>", .claude: "<nav data-testid=menu-sidebar></nav>"]
-        for site in AIService.allCases {
+        for site in AIService.defaultCases {
             let pane = model.session(site)
             pane.start(at: nil)
             let web = try #require(pane.view)
@@ -222,7 +260,7 @@ extension WorkspaceTests {
                 window.contentView = host
                 host.layoutSubtreeIfNeeded()
                 try await wait { web.window === window }
-                #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
+                #expect(AIService.defaultCases.dropFirst().allSatisfy { model.session($0).view == nil })
             }
             web.loadHTMLString("""
                 <title>Fixture \(site.rawValue)</title>
@@ -508,7 +546,7 @@ extension WorkspaceTests {
             .gemini: "data-test-id='side-nav-menu-button'",
             .claude: "data-testid='sidebar-toggle'"
         ]
-        for service in AIService.allCases {
+        for service in AIService.defaultCases {
             let pane = BrowserSession(service: service, dataStore: .nonPersistent())
             pane.start(at: nil)
             defer { pane.shutDown() }
@@ -1059,7 +1097,7 @@ extension WorkspaceTests {
         strip.layoutSubtreeIfNeeded()
         let buttons = strip.subviews.compactMap { $0 as? NSButton }.sorted { $0.frame.minX < $1.frame.minX }
         let frames = buttons.map(\.frame)
-        try #require(buttons.map(\.title) == AIService.allCases.map(\.rawValue))
+        try #require(buttons.map(\.title) == AIService.defaultCases.map(\.rawValue))
         let indicator = try #require(strip.subviews.first)
         #expect(indicator.frame == frames[0])
         #expect(!buttons.contains { $0 === indicator })
@@ -1093,7 +1131,7 @@ extension WorkspaceTests {
         #expect(strip.hitTest(NSPoint(x: frames[1].midX, y: frames[1].midY)) === buttons[1])
         // Native glass samples the window appearance. Check the composited
         // label against its own background in both system appearances.
-        for (index, service) in AIService.allCases.enumerated() {
+        for (index, service) in AIService.defaultCases.enumerated() {
             strip.update(selected: service, enabled: true, reduceMotion: false, reduceTransparency: false)
             // An offscreen panel can retain completed CA keys. Check the rendered edges.
             try await wait(for: 1) {
@@ -1269,7 +1307,7 @@ extension WorkspaceTests {
             if pane.service == .grok { pane.view?.setFrameSize(CGSize(width: 1100, height: 650)) }
             pane.view?.loadHTMLString("<title>Ready</title><textarea>draft</textarea>", baseURL: pane.service.home)
         }
-        #expect(starts == AIService.allCases)
+        #expect(starts == AIService.defaultCases)
         for (a, b) in zip(times, times.dropFirst()) { #expect(a.duration(to: b) >= .seconds(1)) }
         #expect(model.visible == [.grok] && model.selected == .grok)
         try await wait { starts.allSatisfy { model.session($0).view?.title == "Ready" } }
@@ -1331,7 +1369,7 @@ extension WorkspaceTests {
         await model.active.removeWebsiteData()
         model.active.start(at: nil)
         await queue.value
-        #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
+        #expect(AIService.defaultCases.dropFirst().allSatisfy { model.session($0).view == nil })
     }
 
     @Test func foregroundLoadsOnlyVisiblePagesOnce() async throws {
@@ -1352,7 +1390,7 @@ extension WorkspaceTests {
         #expect(starts.isEmpty)
         model.startVisiblePages(load: load)
         #expect(starts == [.grok])
-        #expect(AIService.allCases.dropFirst().allSatisfy { model.session($0).view == nil })
+        #expect(AIService.defaultCases.dropFirst().allSatisfy { model.session($0).view == nil })
         let original = try #require(model.active.view)
         model.select(.chatGPT)
         model.startVisiblePages(load: load)
@@ -1363,7 +1401,7 @@ extension WorkspaceTests {
         model.showAll()
         model.startVisiblePages(load: load)
         model.startVisiblePages(load: load)
-        #expect(starts == AIService.allCases)
+        #expect(starts == AIService.defaultCases)
     }
 
     @Test func startupRestoresSplitsAndDefersCoveredPanes() throws {
@@ -2045,14 +2083,14 @@ extension WorkspaceTests {
             for service in AIService.allCases { model.session(service).shutDown() }
         }
         let title = String(repeating: "长标题 ABC ", count: 12)
-        for site in AIService.allCases {
+        for site in AIService.defaultCases {
             let session = model.session(site)
             session.start(at: nil)
             let web = try #require(session.view)
             web.loadHTMLString("<title>\(site.rawValue)</title>", baseURL: site.home)
         }
         window.orderFront(nil)
-        for site in AIService.allCases {
+        for site in AIService.defaultCases {
             model.select(site)
             let web = try #require(model.active.view)
             try await wait { !web.isLoading && model.active.shareableURL != nil }
@@ -2119,7 +2157,7 @@ extension WorkspaceTests {
         window.contentView = strip
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
         window.orderFront(nil)
-        let services = AIService.allCases
+        let services = AIService.defaultCases
         let buttons = strip.subviews.compactMap { $0 as? NSButton }
         let indicator = try #require(strip.subviews.first)
         var choices: [AIService] = []

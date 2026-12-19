@@ -50,7 +50,7 @@ struct RiaiApp: App {
                     .keyboardShortcut("n")
             }
             CommandMenu(language.text(.workspace)) {
-                ForEach(Array(AIService.allCases.enumerated()), id: \.element) { index, service in
+                ForEach(Array(model.availableServices.enumerated()), id: \.element) { index, service in
                     Button(service.rawValue) { present(); BrowserSurface.select(service, in: model) }
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
                 }
@@ -152,7 +152,7 @@ struct Workspace: View {
         let language = session.language
         PaneGrid(model: model)
         .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { width in
-            fit.update(width: width)
+            fit.update(width: width, services: model.availableServices)
         }
         .onInteractiveResizeChange { fit.setResizing($0) }
         .toolbar(removing: .title)
@@ -303,15 +303,17 @@ private final class ToolbarFit {
 
     @ObservationIgnored private var resizing = false
     @ObservationIgnored private var lastWidth: CGFloat = 810
+    @ObservationIgnored private var services = AIService.defaultCases
 
-    init() { update(width: lastWidth) }
+    init() { update(width: lastWidth, services: services) }
 
     func setResizing(_ active: Bool) {
         resizing = active
-        if !active { update(width: lastWidth) }
+        if !active { update(width: lastWidth, services: services) }
     }
 
-    func update(width: CGFloat) {
+    func update(width: CGFloat, services: [AIService]) {
+        self.services = services
         let narrow = width < 1000
         // AppKit lays out the previous title before SwiftUI reports the new
         // size. During a drag, allow for one more step of contraction.
@@ -319,7 +321,7 @@ private final class ToolbarFit {
         lastWidth = width
         let budget = max(narrow ? 810 : 1000, width - contraction)
         if compact != narrow { compact = narrow }
-        let picker = ServiceSwitcher.Strip.size(compact: narrow).width
+        let picker = ServiceSwitcher.Strip.size(compact: narrow, services: services).width
         // Reserve all native actions (including Share) and the title insets.
         let available = min(360, max(0, floor(budget) - picker - 440 - 44))
         if titleWidth != available { titleWidth = available }
@@ -366,19 +368,25 @@ struct BrowserSurface: NSViewRepresentable {
               host.window != nil, host.active === previous, !host.isHiddenOrHasHiddenAncestor,
               let page = model.active.view, page !== previous,
               page.superview == nil || page.superview === host else { return }
-        host.show(page, service: next, animate: !host.reduceMotion)
+        host.show(page, service: next, order: model.serviceOrder, animate: !host.reduceMotion)
         model.active.focus()
     }
 
-    final class Host: NSView {
+    @MainActor final class Host: NSView {
         var active: WKWebView?
         var service: AIService?
         var single = false
         var reduceMotion = false
+        private var pageAnimationTimer: Timer?
+        private var pageAnimationTarget: CGRect?
+        private var pageAnimationStart = CGRect.zero
+        private var pageAnimationStarted = 0.0
+        private var hasFittedPage = false
+        private let pageAnimationDuration = 0.25
 
         override var isFlipped: Bool { true }
         var draggingDivider = false {
-            didSet { if oldValue && !draggingDivider { fitPage() } }
+            didSet { if oldValue && !draggingDivider { fitPage(animated: false) } }
         }
 
         // AppKit coalesces changes within a layout pass. Use its display cadence
@@ -398,12 +406,56 @@ struct BrowserSurface: NSViewRepresentable {
 
         override func viewDidEndLiveResize() {
             super.viewDidEndLiveResize()
-            fitPage()
+            fitPage(animated: false)
         }
 
-        private func fitPage() {
+        private func fitPage(animated: Bool = true) {
             guard let active, active.superview === self, !bounds.isEmpty, active.frame != bounds else { return }
-            active.frame = bounds
+            let target = bounds
+            if pageAnimationTarget == target { return }
+            pageAnimationTimer?.invalidate()
+            pageAnimationTimer = nil
+            pageAnimationTarget = nil
+            guard animated, !reduceMotion, !inLiveResize, !draggingDivider,
+                  hasFittedPage, window != nil, !active.frame.isEmpty else {
+                active.frame = target
+                hasFittedPage = true
+                return
+            }
+            pageAnimationStart = active.frame
+            pageAnimationStarted = ProcessInfo.processInfo.systemUptime
+            pageAnimationTarget = target
+            // Keep the motion in the AppKit/WebKit surface. A SwiftUI
+            // animation on PaneGrid would re-layout every WebKit subtree on
+            // each tick while a reply is streaming.
+            let timer = Timer(timeInterval: 1.0 / 60.0, target: self,
+                              selector: #selector(advancePageAnimation(_:)), userInfo: nil, repeats: true)
+            pageAnimationTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        @objc private func advancePageAnimation(_ timer: Timer) {
+            guard let active, let target = pageAnimationTarget, active.superview === self else {
+                timer.invalidate()
+                pageAnimationTimer = nil
+                pageAnimationTarget = nil
+                return
+            }
+            let progress = min(1, (ProcessInfo.processInfo.systemUptime - pageAnimationStarted) / pageAnimationDuration)
+            let eased = 1 - pow(1 - progress, 3)
+            active.frame = CGRect(
+                x: pageAnimationStart.origin.x + (target.origin.x - pageAnimationStart.origin.x) * eased,
+                y: pageAnimationStart.origin.y + (target.origin.y - pageAnimationStart.origin.y) * eased,
+                width: pageAnimationStart.size.width + (target.size.width - pageAnimationStart.size.width) * eased,
+                height: pageAnimationStart.size.height + (target.size.height - pageAnimationStart.size.height) * eased
+            )
+            if progress >= 1 {
+                active.frame = target
+                timer.invalidate()
+                pageAnimationTimer = nil
+                pageAnimationTarget = nil
+                hasFittedPage = true
+            }
         }
 
         override func willRemoveSubview(_ subview: NSView) {
@@ -411,13 +463,17 @@ struct BrowserSurface: NSViewRepresentable {
             super.willRemoveSubview(subview)
         }
 
-        func show(_ page: WKWebView?, service next: AIService, animate: Bool) {
+        func show(_ page: WKWebView?, service next: AIService,
+                  order: [AIService] = AIService.defaultCases, animate: Bool) {
+            pageAnimationTimer?.invalidate()
+            pageAnimationTimer = nil
+            pageAnimationTarget = nil
             let previous = service
             let reattaching = page?.url != nil || page?.superview != nil
             let outgoing = active
             if let page, page.superview !== self { addSubview(page) }
             active = page
-            fitPage()
+            fitPage(animated: false)
             page?.isHidden = false
             if outgoing !== page, outgoing?.superview === self { outgoing?.isHidden = true }
             if !animate || page == nil { layer?.removeAnimation(forKey: "pageChange") }
@@ -425,7 +481,6 @@ struct BrowserSurface: NSViewRepresentable {
             guard page != nil else { return }
             service = next
             guard animate, previous != next, previous != nil || reattaching else { return }
-            let order = AIService.allCases
             let start = previous.flatMap { order.firstIndex(of: $0) } ?? 0
             let end = order.firstIndex(of: next) ?? 0
             // Each page enters from its own direction. Reusing the outgoing
@@ -438,7 +493,8 @@ struct BrowserSurface: NSViewRepresentable {
             fade.toValue = 1
             let transition = CAAnimationGroup()
             transition.animations = [slide, fade]
-            transition.duration = NSAnimationContext.current.duration
+            let inheritedDuration = NSAnimationContext.current.duration
+            transition.duration = inheritedDuration > 0 ? min(inheritedDuration, 0.28) : 0.22
             transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer?.add(transition, forKey: "pageChange")
         }
@@ -467,7 +523,7 @@ struct BrowserSurface: NSViewRepresentable {
             for page in host.subviews where page !== view { page.removeFromSuperview() }
         }
         host.single = single
-        host.show(view, service: service, animate: single && !reduceMotion)
+        host.show(view, service: service, order: model.serviceOrder, animate: single && !reduceMotion)
         guard let view else { return }
         if !single { coordinator.observe(view, model: model, service: service) }
         DispatchQueue.main.async { [weak model, weak view] in

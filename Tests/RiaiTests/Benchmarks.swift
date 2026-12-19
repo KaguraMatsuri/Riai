@@ -113,7 +113,7 @@ extension Benchmarks {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = WorkspaceModel(defaults: defaults, temporary: true)
-        defer { for site in AIService.allCases { model.session(site).shutDown() } }
+        defer { for site in AIService.defaultCases { model.session(site).shutDown() } }
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1440, height: 900),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -121,7 +121,7 @@ extension Benchmarks {
         let host = NSHostingView(rootView: Workspace(model: model))
         let blocks = String(repeating: "<article><h3>Test</h3><pre>let answer = 42</pre></article>", count: 500)
         var original: [WKWebView] = []
-        for service in AIService.allCases {
+        for service in AIService.defaultCases {
             let pane = model.session(service)
             pane.start(at: nil)
             let view = try #require(pane.view)
@@ -130,7 +130,7 @@ extension Benchmarks {
             view.loadHTMLString("<title>Ready</title><textarea>draft</textarea>" + blocks, baseURL: service.home)
             try await wait { pane.title == "Ready" && view.window === window && !view.isLoading }
             try await Task.sleep(for: .milliseconds(350))
-            let windows = AIService.allCases.compactMap { model.session($0).view }
+            let windows = AIService.defaultCases.compactMap { model.session($0).view }
             #expect(windows.count == model.order.count)
             print("SPLIT visible=\(windows.count) hostMiB=\(try footprintMiB())")
         }
@@ -142,7 +142,7 @@ extension Benchmarks {
         try await wait { original.dropFirst().allSatisfy { $0.window == nil } }
         model.toggleExpand(.grok)
         try await wait { original.allSatisfy { $0.window === window } }
-        let restored = AIService.allCases.compactMap { model.session($0).view }
+        let restored = AIService.defaultCases.compactMap { model.session($0).view }
         #expect(restored == original)
         print("SPLIT idleHostCPU%=\(cpu) restored=\(restored.count) hostMiB=\(try footprintMiB())")
     }

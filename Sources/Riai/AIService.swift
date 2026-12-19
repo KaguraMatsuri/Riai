@@ -6,6 +6,11 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
     case chatGPT = "ChatGPT"
     case gemini = "Gemini"
     case claude = "Claude"
+    case lumo = "Lumo"
+
+    // Lumo is opt-in. Existing installations keep the same four-service
+    // experience until it is enabled in Settings.
+    static let defaultCases: [AIService] = [.grok, .chatGPT, .gemini, .claude]
 
     var id: Self { self }
     var host: String {
@@ -14,6 +19,7 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
         case .chatGPT: "chatgpt.com"
         case .gemini: "gemini.google.com"
         case .claude: "claude.ai"
+        case .lumo: "lumo.proton.me"
         }
     }
 
@@ -23,6 +29,7 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
         case .chatGPT: URL(string: "https://chatgpt.com/")!
         case .gemini: URL(string: "https://gemini.google.com/app")!
         case .claude: URL(string: "https://claude.ai/new")!
+        case .lumo: URL(string: "https://lumo.proton.me/")!
         }
     }
 
@@ -32,6 +39,7 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
         case .chatGPT: URL(string: "https://chatgpt.com/auth/login")!
         case .gemini: URL(string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fapp")!
         case .claude: URL(string: "https://claude.ai/login")!
+        case .lumo: URL(string: "https://account.proton.me/lumo")!
         }
     }
 
@@ -43,6 +51,7 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
         case .chatGPT: identifier = "1EE82A65-38F2-4961-92A5-24DC4EC44D8D"
         case .gemini: identifier = "997A747B-58D9-40FA-9D38-574C5966AE9A"
         case .claude: identifier = "3AEA954F-62E1-466A-8CA1-B531432E0E45"
+        case .lumo: identifier = "C4D1D39E-1A0E-4A7B-8F94-5E2C7A1F6B20"
         }
         return WKWebsiteDataStore(forIdentifier: UUID(uuidString: identifier)!)
     }
@@ -80,6 +89,9 @@ enum AIService: String, CaseIterable, Identifiable, Codable, Sendable {
             domains = ["anthropic.com", "claude.ai"]
         case .gemini:
             return false
+        case .lumo:
+            if host == "account.proton.me" { return true }
+            domains = ["proton.me", "lumo.proton.me"]
         }
         let labels = host.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
         return labels.count == 2 && ["auth", "accounts", "login", "signin", "sso", "oauth"].contains(labels[0])

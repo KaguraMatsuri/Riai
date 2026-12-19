@@ -518,11 +518,17 @@ enum WebAppearance {
             "bard-sidenav, mat-sidenav, mat-drawer, side-navigation, [data-test-id=side-navigation], [data-test-id=side-nav]"
         case .claude:
             #"[data-testid="menu-sidebar"], [data-testid="sidebar"], [data-testid="sidebar-nav"], [data-testid="sidebar-container"], :is(aside, nav, [role="navigation"]):has(a:is([href="/new"], [href^="/chat/"], [href^="/project/"]))"#
+        case .lumo:
+            // Lumo is opt-in and currently keeps Proton's own navigation. The
+            // impossible marker makes the shared lookup a safe no-op until the
+            // site exposes a stable sidebar contract.
+            "[data-riai-lumo-sidebar]"
         }
     }
 
     private static func sidebarStyle(for service: AIService) -> String {
         if service == .grok { return grokSidebar }
+        if service == .lumo { return "" }
         let selector = sidebarSelector(for: service)
         // Skip ordinary response nodes before matching structural :has() fallbacks.
         let candidate = switch service {
@@ -646,6 +652,7 @@ enum WebAppearance {
         var exclusions = ""
         switch service {
         case .grok: return ""
+        case .lumo: return ""
         case .chatGPT:
             let guestSidebar = #"""
             :is(#ds-sidebar,#stage-slideover-sidebar,[data-slot="sidebar"],[data-testid="sidebar"]):has(
@@ -993,6 +1000,8 @@ enum WebAppearance {
             return #"[data-test-id="side-nav-menu-button"], [data-test-id="side-nav-toggle-button"], [data-test-id="side-nav-sparkle-button"], [data-test-id="side-nav-close-button"], [data-test-id="main-menu-button"]"#
         case .claude:
             return #"[data-testid="sidebar-toggle"], [data-testid="toggle-sidebar"], [data-testid="sidebar-toggle-button"], [data-testid="close-sidebar"], [data-testid="open-sidebar"]"#
+        case .lumo:
+            return "[data-riai-lumo-sidebar]"
         }
     }
 

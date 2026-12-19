@@ -688,10 +688,10 @@ extension WorkspaceTests {
 }
 
 extension WorkspaceTests {
-    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) throws {
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow, clickCount: Int = 1) throws {
         let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            context: nil, eventNumber: 1, clickCount: clickCount, pressure: 1))
         NSApp.sendEvent(event)
     }
 
@@ -731,6 +731,62 @@ extension WorkspaceTests {
             try await Task.sleep(for: .milliseconds(45))
             #expect(model.visible == [service])
         }
+    }
+
+    @Test func pickerClickKeepsItsSlideThroughPointerDriftAndRelease() async throws {
+        _ = NSApplication.shared
+        let strip = ServiceSwitcher.Strip()
+        strip.frame.size = strip.intrinsicContentSize
+        let window = NSPanel(contentRect: strip.bounds, styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.contentView = strip
+        window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        window.orderFront(nil)
+        strip.update(selected: .grok, enabled: true, reduceMotion: false, reduceTransparency: false)
+        let buttons = strip.subviews.compactMap { $0 as? NSButton }
+        let layer = try #require(strip.subviews.first?.layer)
+        var changes: [AIService] = []
+        strip.onSelect = { changes.append($0) }
+        try await wait { layer.presentation()?.frame == buttons[0].frame }
+        for (index, drift) in [(3, CGPoint(x: 0, y: 1)), (1, CGPoint(x: -1, y: 0)), (2, .zero)] {
+            let target = buttons[index].frame
+            let start = try #require(layer.presentation()?.frame.midX)
+            let point = strip.convert(CGPoint(x: target.midX, y: target.midY), to: nil)
+            let end = CGPoint(x: point.x + drift.x, y: point.y + drift.y)
+            let count = changes.count
+            try mouse(.leftMouseDown, at: point, in: window)
+            try await wait(for: 1) {
+                guard let x = layer.presentation()?.frame.midX else { return false }
+                return min(start, target.midX) < x && x < max(start, target.midX)
+            }
+            let slide = try #require(layer.animation(forKey: "position"))
+            if drift != .zero {
+                try mouse(.leftMouseDragged, at: end, in: window)
+                #expect(layer.animation(forKey: "position")?.beginTime == slide.beginTime)
+            }
+            #expect(changes.count == count)
+            try mouse(.leftMouseUp, at: end, in: window)
+            #expect(changes.count == count + 1 && changes.last == AIService.allCases[index])
+            #expect(layer.animation(forKey: "position")?.beginTime == slide.beginTime)
+            #expect(layer.animation(forKey: "dragPreview") == nil)
+            try await wait(for: 1) { layer.presentation()?.frame == target }
+        }
+
+        // Two successive presses straddle the narrow gap between adjacent buttons.
+        let edge = (buttons[2].frame.maxX + buttons[3].frame.minX) / 2
+        let left = strip.convert(CGPoint(x: edge - 1, y: strip.bounds.midY), to: nil)
+        let right = strip.convert(CGPoint(x: edge + 1, y: strip.bounds.midY), to: nil)
+        try mouse(.leftMouseDown, at: left, in: window)
+        try mouse(.leftMouseUp, at: left, in: window)
+        try mouse(.leftMouseDown, at: right, in: window, clickCount: 2)
+        #expect(layer.frame.midX == buttons[3].frame.midX)
+        #expect(changes.last == .gemini)
+        try mouse(.leftMouseUp, at: right, in: window, clickCount: 2)
+        #expect(changes == [.claude, .chatGPT, .gemini, .gemini, .claude])
+        try await wait(for: 1) { layer.presentation()?.frame == buttons[3].frame }
     }
 
     @Test func dragPreviewsThenCommitsExactlyOneService() async throws {

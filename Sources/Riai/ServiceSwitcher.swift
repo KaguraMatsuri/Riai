@@ -29,7 +29,7 @@ struct ServiceSwitcher: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             guard isEnabled else { return }
             if event.modifierFlags.contains(.control) { super.mouseDown(with: event); return }
-            (superview as? Strip)?.begin(at: tag, event: event)
+            (superview as? Strip)?.begin(event)
         }
         override func mouseDragged(with event: NSEvent) {
             (superview as? Strip)?.track(event, release: false)
@@ -190,9 +190,13 @@ struct ServiceSwitcher: NSViewRepresentable {
             onSelect?(next)
         }
 
-        fileprivate func begin(at index: Int, event: NSEvent) {
+        fileprivate func begin(_ event: NSEvent) {
             cancelPress()
-            press = (convert(event.locationInWindow, from: nil), index)
+            // AppKit can route a second click to the previous button. Resolve
+            // its actual position just as we do for dragging and release.
+            let point = convert(event.locationInWindow, from: nil)
+            let index = index(at: point.x)
+            press = (point, index)
             showSelection(index)
             place(over: buttons[index].frame, animate: true)
             escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] key in
@@ -226,6 +230,9 @@ struct ServiceSwitcher: NSViewRepresentable {
                 rect.size.width = a.width + fraction * (b.width - a.width)
                 rect.origin.x = x - rect.width / 2
             }
+            // A click can deliver drag events even with just vertical movement.
+            // Keep the slide underneath the preview until another tab takes over.
+            if index != preview { stopMovement() }
             showSelection(index)
             let opacity: CGFloat = inRange ? 1 : 0.4
             if indicator.alphaValue != opacity { indicator.alphaValue = opacity }
@@ -245,7 +252,6 @@ struct ServiceSwitcher: NSViewRepresentable {
             drag.duration = Self.slideDuration
             drag.speed = 0
             drag.fromValue = transform
-            stopMovement()
             layer.add(drag, forKey: "dragPreview")
         }
 
@@ -315,9 +321,20 @@ struct ServiceSwitcher: NSViewRepresentable {
         // Keep the explicit Core Animation timeline independent of that transaction.
         private static let slideDuration: CFTimeInterval = 0.25
 
-        private func stopMovement() {
-            indicator.layer?.removeAnimation(forKey: "position")
+        private func stopMovement(keepingSlide: Bool = false) {
+            if !keepingSlide { indicator.layer?.removeAnimation(forKey: "position") }
+            indicator.layer?.removeAnimation(forKey: "resizeOrigin")
             indicator.layer?.removeAnimation(forKey: "bounds")
+        }
+
+        private func animateOffset(_ offset: CGPoint, on layer: CALayer, key: String) {
+            guard offset != .zero else { return }
+            let slide = CABasicAnimation(keyPath: "position")
+            slide.isAdditive = true
+            slide.duration = Self.slideDuration
+            slide.fromValue = offset
+            slide.toValue = CGPoint.zero
+            layer.add(slide, forKey: key)
         }
 
         private func place(over target: CGRect, animate: Bool) {
@@ -330,22 +347,27 @@ struct ServiceSwitcher: NSViewRepresentable {
 
             // Resume from the visible edges when a drag or click is interrupted.
             let moving = animate && !reduceMotion && window != nil && !indicator.frame.isEmpty
-            let visible = moving ? (layer.presentation() ?? layer).frame : .zero
+            let shown = moving ? layer.presentation() ?? layer : layer
+            let visible = shown.frame
+            // Press and release have the same destination center. Keep the
+            // original slide clock, independent of the lift and grab transform.
+            let continuing = moving && indicator.frame.midX == rect.midX && layer.animation(forKey: "position") != nil
+            let center = continuing ? shown.position.x + (0.5 - shown.anchorPoint.x) * shown.bounds.width : visible.midX
+            let travel = center - rect.midX
             layer.removeAnimation(forKey: "dragPreview")
-            stopMovement()
+            stopMovement(keepingSlide: continuing)
             indicator.frame = rect
             if glass.cornerRadius != rect.height / 2 { glass.cornerRadius = rect.height / 2 }
             guard moving else { return }
 
-            let position = CGPoint(x: visible.minX + layer.anchorPoint.x * visible.width,
-                                   y: visible.minY + layer.anchorPoint.y * visible.height)
-            if position != layer.position {
-                let slide = CABasicAnimation(keyPath: "position")
-                slide.duration = Self.slideDuration
-                slide.fromValue = position
-                slide.toValue = layer.position
-                layer.add(slide, forKey: "position")
+            if !continuing {
+                animateOffset(CGPoint(x: travel, y: 0), on: layer, key: "position")
             }
+            // AppKit anchors the layer at its corner. Compensate for resizing
+            // around the center and settle any remaining pointer offset.
+            let origin = CGPoint(x: visible.minX + layer.anchorPoint.x * visible.width - layer.position.x - travel,
+                                 y: visible.minY + layer.anchorPoint.y * visible.height - layer.position.y)
+            animateOffset(origin, on: layer, key: "resizeOrigin")
             if visible.size != layer.bounds.size {
                 let resize = CABasicAnimation(keyPath: "bounds")
                 resize.duration = Self.slideDuration
